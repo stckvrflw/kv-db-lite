@@ -47,7 +47,7 @@ int main()
     int constexpr siz = 64;
     std::vector<char> rbuf(siz, 0);
     
-    ssize_t n = read(fd, &rbuf[0], rbuf.size());
+    ssize_t n = read(fd, &rbuf[0], rbuf.size()-1);
     if(n < 0)
     {
         die("read() failure");

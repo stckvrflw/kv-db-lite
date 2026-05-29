@@ -33,7 +33,7 @@ static void do_something(int connfd)
     int constexpr siz = 64;
     std::vector<char> rbuf(siz, 0);
 
-    ssize_t n = read(connfd, &rbuf[0], rbuf.size());
+    ssize_t n = read(connfd, &rbuf[0], rbuf.size()-1);
     if(n < 0)
     {
         msg("read() failure.");
