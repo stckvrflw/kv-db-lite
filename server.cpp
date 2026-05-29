@@ -14,6 +14,8 @@ extern "C"
 #include <netinet/ip.h>
 }
 
+#include "common.hpp"
+
 static void msg(std::string_view msg)
 {
     std::cerr << msg << "\n";
@@ -26,6 +28,33 @@ static void die(std::string_view msg)
     std::cerr << errmsg << " " << msg << "\n";
 
     std::abort();
+}
+
+static void one_request(int connfd)
+{
+    std::vector<char> buf(HEADER_SIZ + K_MAX_MSG, 0);
+
+    read_full(connfd, buf, HEADER_SIZ, 0);
+
+    int len = *reinterpret_cast<int*>(&buf[0]);
+    if(len > K_MAX_MSG) throw std::bad_alloc();
+
+    read_full(connfd, buf, len, HEADER_SIZ);
+
+    std::string fromClient;
+    fromClient.assign(&buf[HEADER_SIZ], len);
+    
+    std::cout << "Client sends:\t" << fromClient << "\n";
+
+    std::string reply;
+    reply += "world";
+    reply += fromClient.back();
+    std::vector<char> wbuf(HEADER_SIZ + K_MAX_MSG, 0);
+    std::cout << "Replying:\t" << reply << "\n";
+    *reinterpret_cast<int*>(&wbuf[0]) = static_cast<int>(reply.length());
+    std::copy(reply.begin(), reply.end(), wbuf.begin() + HEADER_SIZ);
+
+    write_all(connfd, wbuf, HEADER_SIZ + reply.length());
 }
 
 static void do_something(int connfd)
@@ -75,6 +104,7 @@ int main()
         die("listen() failure.");
     }
 
+    
     while(true)
     {
         struct sockaddr_in client_addr {};
@@ -85,7 +115,19 @@ int main()
             continue;
         }
 
-        do_something(connfd);
+        while(true)
+        {
+            try
+            {
+                one_request(connfd);
+            }
+            catch(std::exception const &e)
+            {
+                std::cout << e.what() << "\n";
+                std::cout << "Assuming client finished.\n";
+                break;
+            }
+        }
         close(connfd);
     }
 

@@ -1,0 +1,36 @@
+#include <cassert>
+#include <vector>
+#include <span>
+#include "exception.hpp"
+
+#define K_MAX_MSG 4096
+#define HEADER_SIZ 4
+
+static void read_full(int fd, std::vector<char> &rdbuf, std::size_t n, std::size_t offset)
+{
+    int i = offset;
+    while(n > 0)
+    {
+        ssize_t rv = read(fd, &rdbuf[i], n);
+        if(rv <= 0) throw read_exception("read() error.");
+
+        assert(static_cast<std::size_t>(rv) <= n);
+        n -= static_cast<std::size_t>(rv);
+        i += rv;
+    }
+}
+
+static void write_all(int fd, std::span<char> buf, std::size_t n)
+{
+    int i = 0;
+    while(n > 0)
+    {
+        ssize_t wv = write(fd, &buf[i], n);
+        if(wv <= 0) throw write_exception("write() error:");
+
+        assert(static_cast<std::size_t>(wv) <= n);
+        n -= static_cast<std::size_t>(wv);
+
+        i += wv;
+    }
+}
