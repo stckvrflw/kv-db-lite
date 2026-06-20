@@ -6,25 +6,7 @@
 #include <vector>
 #include <span>
 
-extern "C"
-{
-#include <errno.h>
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <netinet/ip.h>
-}
-
 #include "common.hpp"
-
-static void die(std::string_view msg)
-{
-    int err = errno;
-    std::string errmsg = "[" + std::to_string(err) + "]";
-    std::cerr << errmsg << " " << msg << "\n";
-
-    std::abort();
-}
 
 static void query(int fd, std::string_view text)
 {
@@ -82,8 +64,8 @@ int main(int argc, char *argv[])
 
     struct sockaddr_in addr {};
     addr.sin_family = AF_INET;
-    addr.sin_port = ntohs(1234);
-    addr.sin_addr.s_addr = ntohl(INADDR_LOOPBACK);
+    addr.sin_port = htons(1234);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int rv = connect(fd, (struct sockaddr const*)(&addr), sizeof(addr));
     if(rv)
     {

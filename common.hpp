@@ -3,10 +3,34 @@
 #include <cassert>
 #include <vector>
 #include <span>
+
+extern "C"
+{
+#include <errno.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <netinet/ip.h>
+}
+
 #include "exception.hpp"
 
 #define K_MAX_MSG 4096
 #define HEADER_SIZ 4
+
+static void die(std::string_view msg)
+{
+    int err = errno;
+    std::string errmsg = "[" + std::to_string(err) + "]";
+    std::cerr << errmsg << " " << msg << "\n";
+
+    std::abort();
+}
+
+static void msg(std::string_view msg)
+{
+    std::cerr << msg << "\n";
+}
 
 static void read_full(int fd, std::vector<char> &rdbuf, std::size_t n, std::size_t offset)
 {

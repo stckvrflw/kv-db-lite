@@ -4,31 +4,9 @@
 #include <string_view>
 #include <iostream>
 #include <vector>
-
-extern "C"
-{
-#include <errno.h>
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <netinet/ip.h>
-}
+#include <sstream>
 
 #include "common.hpp"
-
-static void msg(std::string_view msg)
-{
-    std::cerr << msg << "\n";
-}
-
-static void die(std::string_view msg)
-{
-    int err = errno;
-    std::string errmsg = "[" + std::to_string(err) + "]";
-    std::cerr << errmsg << " " << msg << "\n";
-
-    std::abort();
-}
 
 static void one_request(int connfd)
 {
@@ -94,8 +72,8 @@ int main()
 
     struct sockaddr_in addr {};
     addr.sin_family = AF_INET;
-    addr.sin_port = ntohs(1234);
-    addr.sin_addr.s_addr = ntohl(0);
+    addr.sin_port = htons(1234);
+    addr.sin_addr.s_addr = htonl(0);
     int rv = bind(fd, (struct sockaddr const*)(&addr), sizeof(addr));
     if(rv)
     {
@@ -118,6 +96,13 @@ int main()
         {
             continue;
         }
+        uint32_t clientip = ntohl(client_addr.sin_addr.s_addr);
+        uint16_t clientport = ntohs(client_addr.sin_port);
+        std::stringstream ss;
+        ss << (clientip >> 24 & 255) << "." << (clientip >> 16 & 255)
+        <<"." << (clientip >> 8 & 255) << "." << (clientip & 255) << ":" << clientport;
+
+        std::cout << "New client: " << ss.str() << "\n";
 
         while(true)
         {
