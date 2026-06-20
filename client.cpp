@@ -47,7 +47,11 @@ static void query(int fd, std::string_view text)
     read_full(fd, rdbuf, HEADER_SIZ, 0);
 
     int len = *reinterpret_cast<int*>(&rdbuf[0]);
-    if(len > K_MAX_MSG) throw std::bad_alloc();
+    if(len > K_MAX_MSG)
+    {
+        std::string const throwsite = std::string(__FILE__) + " line " + std::to_string(__LINE__);
+        throw oversize_exception("Thrown from " + throwsite);
+    }
 
     read_full(fd, rdbuf, len, HEADER_SIZ);
     

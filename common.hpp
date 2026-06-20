@@ -14,7 +14,11 @@ static void read_full(int fd, std::vector<char> &rdbuf, std::size_t n, std::size
     while(n > 0)
     {
         ssize_t rv = read(fd, &rdbuf[i], n);
-        if(rv <= 0) throw read_exception("read() error.");
+        if(rv <= 0) 
+        {
+            std::string const throwsite = std::string(__FILE__) + " line " + std::to_string(__LINE__);
+            throw read_exception("Thrown from " + throwsite);
+        }
 
         assert(static_cast<std::size_t>(rv) <= n);
         n -= static_cast<std::size_t>(rv);
@@ -28,7 +32,11 @@ static void write_all(int fd, std::span<char> buf, std::size_t n)
     while(n > 0)
     {
         ssize_t wv = write(fd, &buf[i], n);
-        if(wv <= 0) throw write_exception("write() error:");
+        if(wv <= 0)
+        {
+            std::string const throwsite = std::string(__FILE__) + " line " + std::to_string(__LINE__);
+            throw read_exception("Thrown from " + throwsite);
+        }
 
         assert(static_cast<std::size_t>(wv) <= n);
         n -= static_cast<std::size_t>(wv);
