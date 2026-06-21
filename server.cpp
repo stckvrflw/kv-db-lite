@@ -20,60 +20,37 @@ struct client_data
     int fd;
 };
 
-static int one_request(int connfd)
+static int one_request(int connfd, std::vector<char> &inbuf, std::vector<char> &outbuf)
 {
-    std::vector<char> buf(HEADER_SIZ + K_MAX_MSG, 0);
-
-    int ret = read_full(connfd, buf, HEADER_SIZ, 0);
+    int ret = read_full(connfd, inbuf, HEADER_SIZ, 0);
     if(ret <= 0) return ret;
 
-    int len = *reinterpret_cast<int*>(&buf[0]);
+    int len = *reinterpret_cast<int*>(&inbuf[0]);
     if(len > K_MAX_MSG)
     {
         std::string const throwsite = std::string(__FILE__) + " line " + std::to_string(__LINE__);
         throw oversize_exception("Thrown from " + throwsite);
     }
 
-    ret = read_full(connfd, buf, len, HEADER_SIZ);
+    ret = read_full(connfd, inbuf, len, HEADER_SIZ);
     if(ret <= 0) return ret;
 
     std::string fromClient;
-    fromClient.assign(&buf[HEADER_SIZ], len);
+    fromClient.assign(&inbuf[HEADER_SIZ], len);
     
     std::cout << "Client sends:\t" << fromClient << "\n";
 
     std::string reply;
     reply += "world";
     reply += fromClient.back();
-    std::vector<char> wbuf(HEADER_SIZ + K_MAX_MSG, 0);
     std::cout << "Replying:\t" << reply << "\n";
-    *reinterpret_cast<int*>(&wbuf[0]) = static_cast<int>(reply.length());
-    std::copy(reply.begin(), reply.end(), wbuf.begin() + HEADER_SIZ);
+    *reinterpret_cast<int*>(&outbuf[0]) = static_cast<int>(reply.length());
+    std::copy(reply.begin(), reply.end(), outbuf.begin() + HEADER_SIZ);
 
-    ret = write_all(connfd, wbuf, HEADER_SIZ + reply.length());
+    ret = write_all(connfd, outbuf, HEADER_SIZ + reply.length());
     if(ret <= 0) return ret;
 
     return 1;
-}
-
-static void do_something(int connfd)
-{
-    int constexpr siz = 64;
-    std::vector<char> rbuf(siz, 0);
-
-    ssize_t n = read(connfd, &rbuf[0], rbuf.size()-1);
-    if(n < 0)
-    {
-        msg("read() failure.");
-        return;
-    }
-
-    std::string fromClient;
-    fromClient.assign(&rbuf[0], n);
-    std::cout << "Client sends: " << fromClient << "\n";
-
-    std::string wbuf = "world";
-    write(connfd, wbuf.c_str(), wbuf.length());
 }
 
 #define MAX_EVENTS 256
@@ -111,12 +88,13 @@ int main()
     
     struct epoll_event ev;
     ev.data.fd = fd;
-    ev.events = EPOLLIN;
+    ev.events = EPOLLIN | EPOLLET;
     if(epoll_ctl(epollfd, EPOLL_CTL_ADD, fd, &ev) == -1)
     {
         die("epoll_add error. " + std::string(__FILE__) + " line: " + std::to_string(__LINE__));
     }
     
+    std::vector<char> inbuf(HEADER_SIZ+K_MAX_MSG), outbuf(HEADER_SIZ+K_MAX_MSG);
     std::unordered_map<int,struct sockaddr_in> um;
     while(true)
     {
@@ -166,7 +144,7 @@ int main()
             else
             {
                 int clientfd = efd;
-                int ret = one_request(clientfd);
+                int ret = one_request(clientfd, inbuf, outbuf);
                 if(ret <= 0)
                 {
                     auto &addr = um[clientfd];
