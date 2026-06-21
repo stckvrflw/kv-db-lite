@@ -53,6 +53,17 @@ static int one_request(int connfd, std::vector<char> &inbuf, std::vector<char> &
     return 1;
 }
 
+std::string print_addr(struct sockaddr_in &addr)
+{
+    uint32_t clientip = ntohl(addr.sin_addr.s_addr);
+    uint16_t clientport = ntohs(addr.sin_port);
+    std::stringstream ss;
+    ss << (clientip >> 24 & 255) << "." << (clientip >> 16 & 255)
+    <<"." << (clientip >> 8 & 255) << "." << (clientip & 255) << ":" << clientport;
+
+    return ss.str();
+}
+
 #define MAX_EVENTS 256
 int main()
 {
@@ -124,12 +135,9 @@ int main()
                     }
                     set_nonblock(connfd);
 
-                    uint32_t clientip = ntohl(client_addr.sin_addr.s_addr);
-                    uint16_t clientport = ntohs(client_addr.sin_port);
-                    std::stringstream ss;
-                    ss << (clientip >> 24 & 255) << "." << (clientip >> 16 & 255)
-                    <<"." << (clientip >> 8 & 255) << "." << (clientip & 255) << ":" << clientport;
-                    std::cout << "New client: " << ss.str() << "\n";
+                    std::string client_addr_str = print_addr(client_addr);
+                    std::cout << "New client: " << client_addr_str << "\n";
+
                     um[connfd] = client_addr;
                     struct epoll_event newev;
                     newev.data.fd = connfd;
@@ -147,14 +155,9 @@ int main()
                 int ret = one_request(clientfd, inbuf, outbuf);
                 if(ret <= 0)
                 {
-                    auto &addr = um[clientfd];
-                    uint32_t clientip = ntohl(addr.sin_addr.s_addr);
-                    uint16_t clientport = ntohs(addr.sin_port);
-                    std::stringstream ss;
-                    ss << (clientip >> 24 & 255) << "." << (clientip >> 16 & 255)
-                    <<"." << (clientip >> 8 & 255) << "." << (clientip & 255) << ":" << clientport;
-
-                    std::cout << "Client " << ss.str() << " closed.\n";
+                    std::string client_addr_str = print_addr(um[clientfd]);
+                    std::cout << "Client " << client_addr_str << " closed.\n";
+                    
                     um.erase(clientfd);
                     close(clientfd);
                 }
