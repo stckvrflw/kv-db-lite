@@ -11,6 +11,7 @@ extern "C"
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <netinet/ip.h>
+#include <fcntl.h>
 }
 
 #include "exception.hpp"
@@ -32,7 +33,23 @@ static void msg(std::string_view msg)
     std::cerr << msg << "\n";
 }
 
-static void read_full(int fd, std::vector<char> &rdbuf, std::size_t n, std::size_t offset)
+static int set_nonblock(int fd)
+{
+    int flags = fcntl(fd, F_GETFL, 0);
+    if(flags == -1)
+    {
+        die("fcntl get error.");
+        return -1;
+    }
+    if(fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
+    {
+        die("fcntl set error.");
+        return -1;
+    }
+    return 0;
+}
+
+static int read_full(int fd, std::vector<char> &rdbuf, std::size_t n, std::size_t offset)
 {
     int i = offset;
     while(n > 0)
@@ -40,17 +57,18 @@ static void read_full(int fd, std::vector<char> &rdbuf, std::size_t n, std::size
         ssize_t rv = read(fd, &rdbuf[i], n);
         if(rv <= 0) 
         {
-            std::string const throwsite = std::string(__FILE__) + " line " + std::to_string(__LINE__);
-            throw read_exception("Thrown from " + throwsite);
+            return rv;
         }
 
         assert(static_cast<std::size_t>(rv) <= n);
         n -= static_cast<std::size_t>(rv);
         i += rv;
     }
+
+    return 1;
 }
 
-static void write_all(int fd, std::span<char> buf, std::size_t n)
+static int write_all(int fd, std::span<char> buf, std::size_t n)
 {
     int i = 0;
     while(n > 0)
@@ -58,8 +76,7 @@ static void write_all(int fd, std::span<char> buf, std::size_t n)
         ssize_t wv = write(fd, &buf[i], n);
         if(wv <= 0)
         {
-            std::string const throwsite = std::string(__FILE__) + " line " + std::to_string(__LINE__);
-            throw read_exception("Thrown from " + throwsite);
+            return wv;
         }
 
         assert(static_cast<std::size_t>(wv) <= n);
@@ -67,4 +84,6 @@ static void write_all(int fd, std::span<char> buf, std::size_t n)
 
         i += wv;
     }
+
+    return 1;
 }
