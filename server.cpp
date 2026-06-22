@@ -7,6 +7,8 @@
 #include <sstream>
 #include <cstring>
 #include <unordered_map>
+#include <memory>
+
 #include "common.hpp"
 
 extern "C"
@@ -18,42 +20,80 @@ struct client_data
 {
     struct sockaddr_in addr;
     int fd;
+    std::vector<char> inbuf;
+    size_t inlen;
+    std::vector<char> outbuf;
+    size_t outlen;
+
+    client_data(): inbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG)), outbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG)), 
+    inlen(0), outlen(0) {}
 };
 
-static int one_request(int connfd, std::vector<char> &inbuf, std::vector<char> &outbuf)
+static int read_until_eagain(int clientfd, std::vector<char> &inbuf, std::size_t len, int offset)
 {
-    int ret = read_full(connfd, inbuf, HEADER_SIZ, 0);
-    if(ret <= 0) return ret;
-
-    int len = *reinterpret_cast<int*>(&inbuf[0]);
-    if(len > K_MAX_MSG)
+    int i = offset;
+    while(i < len)
     {
-        std::string const throwsite = std::string(__FILE__) + " line " + std::to_string(__LINE__);
-        throw oversize_exception("Thrown from " + throwsite);
+        ssize_t nread = read(clientfd, inbuf.data() + i, len);
+        if(nread == 0)
+        {
+            return 0;
+        }
+        else if(nread == -1)
+        {
+            if(errno == EAGAIN || errno == EWOULDBLOCK)
+            {
+                std::cout << "read EAGAIN\n";
+                return i;
+            }
+            else 
+            {
+                return -1;
+            }
+        }
+
+        i += nread;
     }
 
-    ret = read_full(connfd, inbuf, len, HEADER_SIZ);
-    if(ret <= 0) return ret;
-
-    std::string fromClient;
-    fromClient.assign(&inbuf[HEADER_SIZ], len);
-    
-    std::cout << "Client sends:\t" << fromClient << "\n";
-
-    std::string reply;
-    reply += "world";
-    reply += fromClient.back();
-    std::cout << "Replying:\t" << reply << "\n";
-    *reinterpret_cast<int*>(&outbuf[0]) = static_cast<int>(reply.length());
-    std::copy(reply.begin(), reply.end(), outbuf.begin() + HEADER_SIZ);
-
-    ret = write_all(connfd, outbuf, HEADER_SIZ + reply.length());
-    if(ret <= 0) return ret;
-
-    return 1;
+    return i;
 }
 
-std::string print_addr(struct sockaddr_in &addr)
+static int write_until_eagain(int clientfd, std::vector<char> &outbuf, std::size_t len, int offset)
+{
+    int i = offset;
+    while(i < len)
+    {
+        ssize_t nwrite = write(clientfd, outbuf.data() + i, len);
+        if(nwrite == -1)
+        {
+            if(errno == EAGAIN || errno == EWOULDBLOCK)
+            {
+                std::cout << "write EAGAIN.\n";
+                return i;
+            }
+            else
+            {
+                return -1;
+            }
+        }
+        i += nwrite;
+    }
+    
+    return i;
+}
+
+static void respond_to_client(client_data *cd)
+{
+    std::string s = "world0";
+    s[s.length()-1] = cd->inbuf[cd->inlen-1];
+    for(int i = 0; i < s.length(); ++i) cd->outbuf[i+HEADER_SIZ] = s[i];
+    *reinterpret_cast<int*>(&cd->outbuf[0]) = 6;
+    cd->outlen = s.length()+HEADER_SIZ;
+
+    std::cout << "Responding:\t" << s << "\n";
+}
+
+std::string print_addr(struct sockaddr_in const &addr)
 {
     uint32_t clientip = ntohl(addr.sin_addr.s_addr);
     uint16_t clientport = ntohs(addr.sin_port);
@@ -105,8 +145,7 @@ int main()
         die("epoll_add error. " + std::string(__FILE__) + " line: " + std::to_string(__LINE__));
     }
     
-    std::vector<char> inbuf(HEADER_SIZ+K_MAX_MSG), outbuf(HEADER_SIZ+K_MAX_MSG);
-    std::unordered_map<int,struct sockaddr_in> um;
+    std::unordered_map<int,std::unique_ptr<client_data>> um;
     while(true)
     {
         int neventsready = epoll_wait(epollfd, evs.data(), MAX_EVENTS, 1000);
@@ -137,8 +176,12 @@ int main()
 
                     std::string client_addr_str = print_addr(client_addr);
                     std::cout << "New client: " << client_addr_str << "\n";
-
-                    um[connfd] = client_addr;
+                    
+                    auto newcd = std::unique_ptr<client_data>(new client_data());
+                    newcd->addr = client_addr;
+                    newcd->fd = connfd;
+                    um[connfd] = std::move(newcd);
+                    
                     struct epoll_event newev;
                     newev.data.fd = connfd;
                     newev.events = EPOLLIN | EPOLLET;
@@ -152,14 +195,61 @@ int main()
             else
             {
                 int clientfd = efd;
-                int ret = one_request(clientfd, inbuf, outbuf);
-                if(ret <= 0)
+                client_data *cd = um[clientfd].get();
+                if(ev.events & EPOLLIN)
                 {
-                    std::string client_addr_str = print_addr(um[clientfd]);
-                    std::cout << "Client " << client_addr_str << " closed.\n";
+                    int offset = 0;
+                    int ret = 0;
+                    int len = -1;
+                    while((ret = read_until_eagain(clientfd, cd->inbuf, HEADER_SIZ, 0)) < HEADER_SIZ)
+                    {
+                        if(ret == 0) goto CLOSE;
+                        else if(ret == -1) die("error during read until eagain.");
+                    }
+                    len = ret;
+                    while((ret = read_until_eagain(clientfd, cd->inbuf, HEADER_SIZ+len, HEADER_SIZ)) < HEADER_SIZ+len)
+                    {
+                        if(ret == 0) goto CLOSE;
+                        else if(ret == -1) die("error during read until eagain.");
+                    }
                     
-                    um.erase(clientfd);
-                    close(clientfd);
+                    if(ret == 0)
+                    {
+                        CLOSE:
+                        std::string client_addr_str = print_addr(cd->addr);
+                        std::cout << "Client " << client_addr_str << " closed.\n";
+
+                        um.erase(clientfd);
+                        close(clientfd);
+                    }
+                    else 
+                    {
+                        cd->inlen = ret;
+                        ev.events = EPOLLOUT | EPOLLET;
+                        epoll_ctl(fd, EPOLL_CTL_MOD, clientfd, &ev);
+                        
+                        std::string cls;
+                        cls.assign(cd->inbuf.begin(), cd->inbuf.begin()+cd->inlen);
+                        std::cout << "Client sends:\t" << cls << "\n";
+                    }
+                }
+                if(ev.events & EPOLLOUT)
+                {
+                    respond_to_client(cd);
+
+                    int offset = 0;
+                    int ret = -1;
+                    while((ret=write_until_eagain(clientfd, cd->outbuf, cd->outlen, offset)) < cd->outlen)
+                    {
+                        if(ret == -1)
+                        {
+                            die("error during write_until_eagain.");
+                        }
+                    }
+
+                    cd->outlen = ret;
+                    ev.events = EPOLLIN | EPOLLET;
+                    epoll_ctl(fd, EPOLL_CTL_MOD, clientfd, &ev);
                 }
             }
         }
