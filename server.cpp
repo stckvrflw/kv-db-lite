@@ -107,7 +107,7 @@ std::string print_addr(struct sockaddr_in const &addr)
 
 void handle_SIGINT(int signal)
 {
-    std::cout << "\nReceived SIGINT. Exiting.\n";
+    std::cout << "\nReceived SIGINT. Exiting with return value: " << signal << "\n";
     std::exit(signal);
 }
 
@@ -193,7 +193,7 @@ int main()
                     
                     struct epoll_event newev;
                     newev.data.fd = connfd;
-                    newev.events = EPOLLIN | EPOLLET;
+                    newev.events = EPOLLIN | EPOLLOUT | EPOLLET;
                     if(epoll_ctl(epollfd, EPOLL_CTL_ADD, connfd, &newev) == -1)
                     {
                         msg("error registering client event.");
@@ -230,12 +230,11 @@ int main()
 
                         um.erase(clientfd);
                         close(clientfd);
+                        continue;
                     }
                     else 
                     {
                         cd->inlen = ret;
-                        ev.events = EPOLLOUT | EPOLLET;
-                        epoll_ctl(fd, EPOLL_CTL_MOD, clientfd, &ev);
                         
                         std::string cls;
                         cls.assign(cd->inbuf.begin(), cd->inbuf.begin()+cd->inlen);
@@ -257,8 +256,6 @@ int main()
                     }
 
                     cd->outlen = ret;
-                    ev.events = EPOLLIN | EPOLLET;
-                    epoll_ctl(fd, EPOLL_CTL_MOD, clientfd, &ev);
                 }
             }
         }
