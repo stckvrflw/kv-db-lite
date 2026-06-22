@@ -6,6 +6,8 @@ C++ features used:
 - span
 - exception
 - reinterpret_cast
+- unique_ptr
+- signal handling
 
 syscalls invoked:
 - read()

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <unordered_map>
 #include <memory>
+#include <csignal>
 
 #include "common.hpp"
 
@@ -104,9 +105,17 @@ std::string print_addr(struct sockaddr_in const &addr)
     return ss.str();
 }
 
+void handle_SIGINT(int signal)
+{
+    std::cout << "\nReceived SIGINT. Exiting.\n";
+    std::exit(signal);
+}
+
 #define MAX_EVENTS 256
 int main()
 {
+    std::signal(SIGINT, handle_SIGINT);
+
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if(fd < 0)
     {
