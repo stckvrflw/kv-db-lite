@@ -25,9 +25,10 @@ struct client_data
     size_t inlen;
     std::vector<char> outbuf;
     size_t outlen;
+    bool responded;
 
     client_data(): inbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG)), outbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG)), 
-    inlen(0), outlen(0) {}
+    inlen(0), outlen(0), responded(false) {}
 };
 
 static int read_until_eagain(int clientfd, std::vector<char> &inbuf, std::size_t len, int offset)
@@ -44,7 +45,7 @@ static int read_until_eagain(int clientfd, std::vector<char> &inbuf, std::size_t
         {
             if(errno == EAGAIN || errno == EWOULDBLOCK)
             {
-                std::cout << "read EAGAIN\n";
+                // std::cout << "read EAGAIN\n";
                 return i;
             }
             else 
@@ -69,7 +70,7 @@ static int write_until_eagain(int clientfd, std::vector<char> &outbuf, std::size
         {
             if(errno == EAGAIN || errno == EWOULDBLOCK)
             {
-                std::cout << "write EAGAIN.\n";
+                // std::cout << "write EAGAIN.\n";
                 return i;
             }
             else
@@ -213,13 +214,13 @@ int main()
                     while((ret = read_until_eagain(clientfd, cd->inbuf, HEADER_SIZ, 0)) < HEADER_SIZ)
                     {
                         if(ret == 0) goto CLOSE;
-                        else if(ret == -1) die("error during read until eagain.");
+                        else if(ret == -1) continue;
                     }
                     len = ret;
                     while((ret = read_until_eagain(clientfd, cd->inbuf, HEADER_SIZ+len, HEADER_SIZ)) < HEADER_SIZ+len)
                     {
                         if(ret == 0) goto CLOSE;
-                        else if(ret == -1) die("error during read until eagain.");
+                        else if(ret == -1) continue;
                     }
                     
                     if(ret == 0)
@@ -235,13 +236,14 @@ int main()
                     else 
                     {
                         cd->inlen = ret;
+                        cd->responded = false;
                         
                         std::string cls;
                         cls.assign(cd->inbuf.begin(), cd->inbuf.begin()+cd->inlen);
                         std::cout << "Client sends:\t" << cls << "\n";
                     }
                 }
-                if(ev.events & EPOLLOUT)
+                if(ev.events & EPOLLOUT && !cd->responded)
                 {
                     respond_to_client(cd);
 
@@ -256,6 +258,7 @@ int main()
                     }
 
                     cd->outlen = ret;
+                    cd->responded = true;
                 }
             }
         }

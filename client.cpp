@@ -20,7 +20,10 @@ static void query(int fd, std::string_view text)
     *reinterpret_cast<int*>(&buf[0]) = static_cast<int>(text.length());
     std::copy(text.begin(), text.end(), buf.begin() + HEADER_SIZ);
 
-    write_all(fd, buf, HEADER_SIZ + text.length());
+    write_all(fd, buf, HEADER_SIZ);
+    std::cout << "Simulating interruption during writing.\n";
+    sleep(1);
+    write_all(fd, std::span(buf.begin()+HEADER_SIZ, buf.end()), text.length());
 
     std::cout << "Sent:\t\t" << text << "\n";
 
