@@ -162,7 +162,7 @@ int main()
         {
             auto &ev = evs[i];
             int efd = ev.data.fd;
-            if(efd == fd && (ev.events & EPOLLIN == EPOLLIN))
+            if(efd == fd && (ev.events & EPOLLIN))
             {
                 while(true)
                 {
