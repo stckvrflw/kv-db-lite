@@ -86,13 +86,9 @@ static int write_until_eagain(int clientfd, std::vector<char> &outbuf, std::size
 
 static void respond_to_client(client_data *cd)
 {
-    std::string s = "world0";
-    s[s.length()-1] = cd->inbuf[cd->inlen-1];
-    for(int i = 0; i < s.length(); ++i) cd->outbuf[i+HEADER_SIZ] = s[i];
-    *reinterpret_cast<int*>(&cd->outbuf[0]) = 6;
-    cd->outlen = s.length()+HEADER_SIZ;
-
-    std::cout << "Responding:\t" << s << "\n";
+    std::string s;
+    s.assign(cd->outbuf.begin() + HEADER_SIZ, cd->outbuf.begin()+cd->outlen);
+    std::cout << "Responding:\t" << s << "\n\n";
 }
 
 std::string print_addr(struct sockaddr_in const &addr)
@@ -110,6 +106,158 @@ void handle_SIGINT(int signal)
 {
     std::cout << "\nReceived SIGINT. Exiting with return value: " << signal << "\n";
     std::exit(signal);
+}
+
+std::unordered_map<std::string, std::unique_ptr<std::unordered_map<std::string,std::string>>> glob_table;
+
+COMMAND get_command(unsigned data)
+{
+    switch(data)
+    {
+        case 0: return COMMAND::CREATE;
+        case 1: return COMMAND::READ;
+        case 2: return COMMAND::UPSERT;
+        case 3: return COMMAND::DELETE;
+    }
+
+    return COMMAND::UNKNOWN;
+}
+
+std::string_view constexpr REQ_ERROR("Buffer corrupt during transmission.");
+std::string_view constexpr REQ_UNKNOWN("Request Invalid.");
+std::string_view constexpr TABLE_EXIST("Table already exist.");
+std::string_view constexpr TABLE_NOT_EXIST("Table does not exist.");
+std::string_view constexpr TABLE_CREATED("Table created.");
+std::string_view constexpr KEY_NOT_EXIST("Key does not exist.");
+std::string_view constexpr RECORD_UPSERTED("Record inserted/updated.");
+std::string_view constexpr RECORD_ERASED("Record deleted.");
+
+inline void dispatch_respond(client_data *cd, std::string_view resp)
+{
+    auto it = cd->outbuf.begin() + HEADER_SIZ;
+    for(char c: resp)
+    {
+        *(it++) = c;
+    }
+    *reinterpret_cast<int*>(&cd->outbuf[0]) = resp.length();
+    cd->outlen = HEADER_SIZ + resp.length();
+}
+
+inline bool is_table_exist(std::string const &tablename)
+{
+    return glob_table.contains(tablename);
+}
+
+inline void respond_create_table(client_data *const cd, std::string const &table_name)
+{
+    if(is_table_exist(table_name))
+    {
+        dispatch_respond(cd, TABLE_EXIST);
+        return;
+    }
+
+    glob_table[table_name] = std::make_unique<std::unordered_map<std::string,std::string>>();
+    dispatch_respond(cd, TABLE_CREATED);
+}
+
+inline void respond_read(client_data *const cd, std::string const &table_name, std::string const &key)
+{
+    if(!is_table_exist(table_name))
+    {
+        dispatch_respond(cd, TABLE_NOT_EXIST);
+        return;
+    }
+
+    auto &table = glob_table[table_name];
+    if(!table->contains(key))
+    {
+        dispatch_respond(cd, KEY_NOT_EXIST);
+        return;
+    }
+
+    std::string_view result = (*table)[key];
+    dispatch_respond(cd, result);
+}
+
+inline void respond_upsert(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &value)
+{
+    if(!is_table_exist(table_name))
+    {
+        dispatch_respond(cd, TABLE_NOT_EXIST);
+        return;
+    }
+
+    auto &table = glob_table[table_name];
+    (*table)[key] = value;
+    dispatch_respond(cd, RECORD_UPSERTED);
+}
+
+inline void respond_delete(client_data *const cd, std::string const &table_name, std::string const &key)
+{
+    if(!is_table_exist(table_name))
+    {
+        dispatch_respond(cd, TABLE_NOT_EXIST);
+        return;
+    }
+
+    auto &table = glob_table[table_name];
+    if(!table->contains(key))
+    {
+        dispatch_respond(cd, KEY_NOT_EXIST);
+        return;
+    }
+
+    auto result = table->erase(key);
+    dispatch_respond(cd, RECORD_ERASED);
+}
+
+void process_request(client_data *cd)
+{
+    std::span<char> data(cd->inbuf.begin()+HEADER_SIZ, cd->inbuf.begin()+cd->inlen);
+    if(data.size() < 1)
+    {
+        dispatch_respond(cd, REQ_ERROR);
+        return;
+    }
+    unsigned code = std::stoul(std::string(data.begin(), data.begin()+2));
+    COMMAND req = get_command(code);
+    if(req == COMMAND::UNKNOWN)
+    {
+        dispatch_respond(cd, REQ_UNKNOWN);
+        return;
+    }
+    std::string tmp(data.begin(), data.end());
+    std::cout << "from client: " << tmp << "\n";
+
+    std::string table_name;
+    std::string key;
+
+    auto it = data.begin()+2;
+    while(it < data.end() && *it != ' ') ++it;
+    table_name.assign(data.begin()+2, it);
+    auto it2 = ++it;
+    while(it2 < data.end() && *it2 != ' ') ++it2;
+    key.assign(it, it2);
+    std::cout << "table: " << table_name << " key: " << key << "\n";
+
+    if(table_name.back() == ' ') table_name.erase(table_name.end()-1);
+    if(key.back() == ' ') key.erase(key.end()-1);
+
+    switch(req)
+    {
+        case COMMAND::CREATE: respond_create_table(cd, table_name); break;
+        case COMMAND::READ: respond_read(cd, table_name, key); break;
+        case COMMAND::UPSERT: 
+        {
+            std::string value;
+            auto it3 = ++it2;
+            while(it3 < data.end() && *it3 != ' ') ++it3;
+            value.assign(it2, it3);
+            respond_upsert(cd, table_name, key, value);
+        }
+        break;
+        case COMMAND::DELETE: respond_delete(cd, table_name, key); break;
+    }
 }
 
 #define MAX_EVENTS 256
@@ -216,8 +364,8 @@ int main()
                         if(ret == 0) goto CLOSE;
                         else if(ret == -1) continue;
                     }
-                    len = ret;
-                    while((ret = read_until_eagain(clientfd, cd->inbuf, HEADER_SIZ+len, HEADER_SIZ)) < HEADER_SIZ+len)
+                    len = *reinterpret_cast<int*>(&cd->inbuf[0]);
+                    while((ret = read_until_eagain(clientfd, cd->inbuf, len, HEADER_SIZ)) < len)
                     {
                         if(ret == 0) goto CLOSE;
                         else if(ret == -1) continue;
@@ -237,10 +385,10 @@ int main()
                     {
                         cd->inlen = ret;
                         cd->responded = false;
+                        // assert(ret+HEADER_SIZ == len);
+                        // std::cout << "len: " << len << " ret: " << ret << "\n";
                         
-                        std::string cls;
-                        cls.assign(cd->inbuf.begin(), cd->inbuf.begin()+cd->inlen);
-                        std::cout << "Client sends:\t" << cls << "\n";
+                        process_request(cd);
                     }
                 }
                 if(ev.events & EPOLLOUT && !cd->responded)

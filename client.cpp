@@ -5,6 +5,7 @@
 #include <iostream>
 #include <vector>
 #include <span>
+#include <array>
 
 #include "common.hpp"
 
@@ -24,6 +25,7 @@ static void query(int fd, std::string_view text)
     std::cout << "Simulating interruption during writing.\n";
     sleep(1);
     write_all(fd, std::span(buf.begin()+HEADER_SIZ, buf.end()), text.length());
+    // write_all(fd, buf, HEADER_SIZ+text.length());
 
     std::cout << "Sent:\t\t" << text << "\n";
 
@@ -42,7 +44,7 @@ static void query(int fd, std::string_view text)
     
     std::string fromServer;
     fromServer.assign(&rdbuf[HEADER_SIZ], len);
-    std::cout << "Server replied:\t" << fromServer << "\n";
+    std::cout << "Server replied:\t" << fromServer << "\n\n";
 }
 
 int main(int argc, char *argv[])
@@ -75,19 +77,35 @@ int main(int argc, char *argv[])
         die("connect() failure");
     }
 
-    std::string msg = "hello0";
-    for(int i = 0; i < n; ++i)
+    std::vector<std::string> const prompts =
     {
-        *(msg.end()-1) = i + '0';
+        "4 NEWTABLE",
+        "0 NEWTABLE",
+        "0 NEWTABLE",
+        "1 NEWTABLE 69",
+        "2 NEWTABLE 69 420",
+        "1 NEWTABLE 69",
+        "1 NEWTABLE 68",
+        "1 NEWTABLE",
+        "1 NEWTABL3 69",
+        "3 NEWTABLE 69",
+        "3 NEWTABLE 68"
+    };
+    std::cout << prompts.size() << "\n";
+
+    for(int i = 0; i < prompts.size(); ++i)
+    {
+        std::string q = prompts[i];
         try
         {
-        query(fd, msg);
+            query(fd, q);
         }
-        catch(std::exception const &e)
+        catch(const std::exception& e)
         {
-            std::cout << e.what() << "\n";
+            std::cerr << e.what() << '\n';
         }
-        sleep(1);
+        
+        // sleep(1);
     }
     
     close(fd);

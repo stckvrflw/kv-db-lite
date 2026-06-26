@@ -1,4 +1,4 @@
-OPTS=-std=c++20 -O2
+OPTS=-std=c++20 -O3
 
 client:
 	g++ $(OPTS) client.cpp -o build/client

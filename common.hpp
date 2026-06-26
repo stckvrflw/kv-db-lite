@@ -19,6 +19,16 @@ extern "C"
 #define K_MAX_MSG 4096
 #define HEADER_SIZ 4
 
+enum class COMMAND
+{
+    CREATE,
+    READ,
+    UPSERT,
+    DELETE,
+    UNKNOWN
+};
+
+
 static void die(std::string_view msg)
 {
     int err = errno;
