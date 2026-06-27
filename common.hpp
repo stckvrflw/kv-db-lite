@@ -62,17 +62,16 @@ static int set_nonblock(int fd)
 static int read_full(int fd, std::vector<char> &rdbuf, std::size_t n, std::size_t offset)
 {
     int i = offset;
-    while(n > 0)
+    while(i < n)
     {
         ssize_t rv = read(fd, &rdbuf[i], n);
-        if(rv <= 0) 
+        if(rv <= 0 || errno == EAGAIN || errno == EWOULDBLOCK) 
         {
             return rv;
         }
 
-        assert(static_cast<std::size_t>(rv) <= n);
-        n -= static_cast<std::size_t>(rv);
         i += rv;
+        if(rdbuf[i-1] == 0) return rv;
     }
 
     return 1;
