@@ -379,7 +379,7 @@ int main()
                     }
                     std::cout << "Finished responding.\n";
 
-                    cd->want_write = false;
+                    if(ret != -1) cd->want_write = false;
                 }
             }
         }
