@@ -8,6 +8,9 @@ C++ features used:
 - reinterpret_cast
 - unique_ptr
 - signal handling
+- optional
+- constexpr
+- concept
 
 syscalls invoked:
 - read()
