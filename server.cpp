@@ -11,6 +11,7 @@
 #include <csignal>
 
 #include "common.hpp"
+#include "hash_table.hpp"
 
 extern "C"
 {
@@ -108,7 +109,7 @@ void handle_SIGINT(int signal)
     std::exit(signal);
 }
 
-std::unordered_map<std::string, std::unique_ptr<std::unordered_map<std::string,std::string>>> glob_table;
+std::unordered_map<std::string, std::unique_ptr<hopscotch_map<std::string,std::string>>> glob_table;
 
 COMMAND get_command(unsigned data)
 {
@@ -131,6 +132,7 @@ std::string_view constexpr TABLE_CREATED("Table created.");
 std::string_view constexpr KEY_NOT_EXIST("Key does not exist.");
 std::string_view constexpr RECORD_UPSERTED("Record inserted/updated.");
 std::string_view constexpr RECORD_ERASED("Record deleted.");
+std::string_view constexpr ERR_MISC("Error during operation.");
 
 inline void dispatch_respond(client_data *cd, std::string_view resp)
 {
@@ -154,7 +156,7 @@ inline void respond_create_table(client_data *const cd, std::string const &table
         return;
     }
 
-    glob_table[table_name] = std::make_unique<std::unordered_map<std::string,std::string>>();
+    glob_table[table_name] = std::make_unique<hopscotch_map<std::string,std::string>>(512);
     dispatch_respond(cd, TABLE_CREATED);
 }
 
@@ -167,13 +169,14 @@ inline void respond_read(client_data *const cd, std::string const &table_name, s
     }
 
     auto &table = glob_table[table_name];
-    if(!table->contains(key))
+    auto found = table->lookup(key);
+    if(!found.has_value())
     {
         dispatch_respond(cd, KEY_NOT_EXIST);
         return;
     }
 
-    std::string_view result = (*table)[key];
+    std::string_view result = *found;
     dispatch_respond(cd, result);
 }
 
@@ -186,7 +189,7 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
     }
 
     auto &table = glob_table[table_name];
-    (*table)[key] = value;
+    table->insert(key, value);
     dispatch_respond(cd, RECORD_UPSERTED);
 }
 
@@ -199,14 +202,18 @@ inline void respond_delete(client_data *const cd, std::string const &table_name,
     }
 
     auto &table = glob_table[table_name];
-    if(!table->contains(key))
+    auto found = table->lookup(key);
+    if(!found.has_value())
     {
         dispatch_respond(cd, KEY_NOT_EXIST);
         return;
     }
 
-    auto result = table->erase(key);
+    auto deleted = table->remove(key);
+    if(deleted)
     dispatch_respond(cd, RECORD_ERASED);
+    else
+    dispatch_respond(cd, ERR_MISC);
 }
 
 void process_remaining_reqs(client_data *const cd)
@@ -294,6 +301,7 @@ int main()
         die("epoll_add error. " + std::string(__FILE__) + " line: " + std::to_string(__LINE__));
     }
     
+    std::cout << "Using hopscotch hash table.\n"; 
     std::unordered_map<int,std::unique_ptr<client_data>> um;
     while(true)
     {
