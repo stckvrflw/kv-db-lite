@@ -3,6 +3,7 @@
 #include <cassert>
 #include <vector>
 #include <span>
+#include <iostream>
 
 extern "C"
 {
@@ -18,6 +19,12 @@ extern "C"
 
 #define K_MAX_MSG 4096
 #define HEADER_SIZ 4
+
+#define offset_of(class, field) \
+    (reinterpret_cast<unsigned long long>(&((class*)0)->field))
+
+#define get_field(class,sentinel,ptr,field) \
+    (((class*)((char*)ptr-offset_of(class,sentinel)))->field)
 
 enum class COMMAND
 {

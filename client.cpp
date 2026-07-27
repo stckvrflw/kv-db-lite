@@ -105,7 +105,9 @@ int main(int argc, char *argv[])
         "1 NEWTABLE",
         "1 NEWTABL3 69",
         "3 NEWTABLE 69",
-        "3 NEWTABLE 68"
+        "3 NEWTABLE 68",
+        "2 NEWTABLE 69 225",
+        "1 NEWTABLE 69"
     };
 
     query_pipelined(fd, prompts);
