@@ -1,41 +1,28 @@
 #pragma once
 
 #include <vector>
-#include <new>
-#include <cmath>
 #include <cassert>
-#include <cstdlib>
-#include <cstring>
-#include <optional>
 #include <utility>
-#include "exception.hpp"
 
-struct hashtnode
-{
-    unsigned long long hashval = 0;
-};
-
-template<typename KCompEq, int H = 8>
+template<typename K, auto hash_func = std::hash<K>{}, int H = 8>
 requires (H <= 32)
 class hopscotch_map
 {
     private:
     struct bucket
     {
-        hashtnode *node = nullptr;
+        K *key;
+        unsigned long long hashval;
         unsigned hop_info = 0;
         char home = -1;
     };
     std::vector<bucket> v__;
     std::size_t size__;
-    KCompEq kcompeq;
-
-    using is_kcompeq_nonthrowing = std::is_nothrow_invocable_r<bool,KCompEq,hashtnode*,hashtnode*>;
 
     inline unsigned long long hash_correction(unsigned long long hv) const noexcept
     {return hv % v__.size();}
 
-    void rehash() noexcept(is_kcompeq_nonthrowing::value)
+    void rehash() noexcept
     {
         std::vector<bucket> tmp(v__.size() * 2 + 1);
         tmp.swap(v__);
@@ -47,7 +34,7 @@ class hopscotch_map
         {
             if(b.home != -1) 
             {
-                this->insert(b.node);
+                this->insert(b.key);
                 if(++cnt == lim) break;
             }
         }
@@ -55,27 +42,29 @@ class hopscotch_map
 
     public:
     hopscotch_map() = delete;
-    hopscotch_map(std::size_t nbuckets, KCompEq comp): kcompeq(comp), size__(0)
+    hopscotch_map(std::size_t nbuckets): size__(0)
     {
         v__.resize(nbuckets);
     }
 
-    hashtnode *insert(hashtnode *hn) noexcept(is_kcompeq_nonthrowing::value)
+    K *insert(K *key) noexcept
     {
         AGAIN:
-        std::size_t i = hash_correction(hn->hashval);
-        bool is_key_equal = kcompeq(v__[i].node, hn);
+        auto hashval = hash_func(*key);
+        std::size_t i = hash_correction(hashval);
+        bool is_key_equal = hashval == v__[i].hashval ? v__[i].key ? *key == *v__[i].key : false : false;
         if(v__[i].home == -1)
         {
-            v__[i].node = hn;
+            v__[i].hashval = hashval;
+            v__[i].key = key;
             v__[i].home = 0;
             v__[i].hop_info |= 1;
             ++size__;
-            return hn;
+            return key;
         }
         else if(is_key_equal)
         {
-            return v__[i].node;
+            return v__[i].key;
         }
         else
         {
@@ -83,10 +72,10 @@ class hopscotch_map
             std::size_t ji_dist = 1;
             while(v__[j].home != -1 && j != i)
             {
-                is_key_equal = kcompeq(v__[j].node, hn);
+                is_key_equal = hashval == v__[j].hashval ? v__[j].key ? *key == *v__[j].key : false : false;
                 if(is_key_equal)
                 {
-                    return v__[j].node;
+                    return v__[j].key;
                 }
                 j = (j+1) % v__.size();
                 ++ji_dist;
@@ -119,14 +108,16 @@ class hopscotch_map
                 local_hop_info &= ~(1u << v__[k].home);
                 local_hop_info |= (1u << (v__[k].home + dist));
                 
-                v__[j].node = v__[k].node;
+                v__[j].hashval = v__[k].hashval;
+                v__[j].key = v__[k].key;
                 v__[j].home = v__[k].home + dist;
 
                 j = k;
                 ji_dist -= dist;
             }
 
-            v__[j].node = hn;
+            v__[j].hashval = hashval;
+            v__[j].key = key;
             v__[j].home = ji_dist;
 
             auto &local_hop_info = v__[i].hop_info;
@@ -134,23 +125,24 @@ class hopscotch_map
             local_hop_info |= (1 << v__[j].home);
 
             ++size__;
-            return hn;
+            return key;
         }
         std::unreachable();
     }
 
-    hashtnode *lookup(hashtnode *hn) const noexcept(is_kcompeq_nonthrowing::value)
+    K *lookup(K const *const key) const noexcept
     {
-        std::size_t i = hash_correction(hn->hashval);
+        auto hashval = hash_func(*key);
+        std::size_t i = hash_correction(hashval);
         auto hop_info = v__[i].hop_info;
         while(hop_info)
         {
             int constexpr bitlen = std::countl_zero(static_cast<decltype(bucket::hop_info)>(0));
             int offset = bitlen - (std::countl_zero(hop_info) + 1);
             auto curr = (i+offset)%v__.size();
-            bool is_key_equal = kcompeq(v__[curr].node, hn);
+            bool is_key_equal = hashval == v__[curr].hashval ? v__[curr].key ? *key == *v__[curr].key : false : false;
             
-            if(is_key_equal) return v__[curr].node;
+            if(is_key_equal) return v__[curr].key;
 
             hop_info &= ~(1 << offset);
         }
@@ -158,16 +150,17 @@ class hopscotch_map
         return nullptr;
     }
 
-    hashtnode *remove(hashtnode *hn) noexcept(is_kcompeq_nonthrowing::value)
+    K *remove(K const *const key) noexcept
     {
-        std::size_t i = hash_correction(hn->hashval);
+        auto hashval = hash_func(*key);
+        std::size_t i = hash_correction(hashval);
         auto hop_info = v__[i].hop_info;
         while(hop_info)
         {
             int constexpr bitlen = std::countl_zero(static_cast<decltype(bucket::hop_info)>(0));
             int offset = bitlen - (std::countl_zero(hop_info) + 1);
             auto curr = (i+offset)%v__.size();
-            bool is_key_equal = kcompeq(v__[curr].node, hn);
+            bool is_key_equal = hashval == v__[curr].hashval ? v__[curr].key ? *key == *v__[curr].key : false : false;
 
             if(is_key_equal)
             {
@@ -176,8 +169,8 @@ class hopscotch_map
                 local_hop_info &= ~(1 << offset);
 
                 v__[curr].home = -1;
-                auto ret = v__[curr].node;
-                v__[curr].node = nullptr;
+                auto ret = v__[curr].key;
+                v__[curr].key = nullptr;
                 
                 --size__;
                 return ret;

@@ -9,7 +9,6 @@
 #include <unordered_map>
 #include <memory>
 #include <csignal>
-#include <functional>
 
 #include "common.hpp"
 #include "hash_table.hpp"
@@ -117,24 +116,15 @@ struct Entry
     K key;
     V value;
     rbnode rbn;
-    hashtnode htn;
 
     Entry() = default;
-    Entry(K key): key(key) {htn.hashval = std::hash<K>{}(key);}
-    Entry(K key, V value): key(key), value(value) {htn.hashval = std::hash<K>{}(key);}
-};
-
-template<class E>
-__attribute__((always_inline))
-inline bool kcompeq(hashtnode *a, hashtnode *b)
-{
-    if(!a || a->hashval != b->hashval) return false;
-    return get_field(E,htn,a,key) == get_field(E,htn,b,key);
+    Entry(K key): key(key) {}
+    Entry(K key, V value): key(key), value(value) {}
 };
 
 using entry = Entry<std::string, std::string>;
 
-std::unordered_map<std::string, hopscotch_map<std::function<bool(hashtnode*,hashtnode*)>>*> glob_table;
+std::unordered_map<std::string, hopscotch_map<decltype(entry::key)>*> glob_table;
 
 COMMAND get_command(unsigned data)
 {
@@ -181,9 +171,7 @@ inline void respond_create_table(client_data *const cd, std::string const &table
         return;
     }
 
-    std::function<bool(hashtnode*,hashtnode*)> comp = kcompeq<Entry<std::string,std::string>>;
-
-    auto hm = new hopscotch_map(1, comp);
+    auto hm = new hopscotch_map<decltype(entry::key)>(1);
     glob_table[table_name] = hm;
     dispatch_respond(cd, TABLE_CREATED);
 }
@@ -196,17 +184,15 @@ inline void respond_read(client_data *const cd, std::string const &table_name, s
         return;
     }
 
-    entry proxy(key);
-
     auto &table = glob_table[table_name];
-    auto found = table->lookup(&proxy.htn);
+    auto found = table->lookup(&key);
     if(!found)
     {
         dispatch_respond(cd, KEY_NOT_EXIST);
         return;
     }
 
-    std::string_view result = get_field(entry,htn,found,value);
+    std::string_view result = get_field(entry,key,found,value);
     dispatch_respond(cd, result);
 }
 
@@ -218,17 +204,16 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
         return;
     }
 
-    entry *newentry = new entry(key, value);
-
     auto &table = glob_table[table_name];
-    auto inserted = table->insert(&newentry->htn);
-    if(inserted && inserted != &newentry->htn) // update
+    auto found = table->lookup(&key);
+    if(found) get_field(entry,key,found,value) = value;
+    else
     {
-        get_field(entry,htn,inserted,value) = value;
-        delete newentry;
+        entry *newentry = new entry(key, value);
+        found = table->insert(&newentry->key);
     }
 
-    if(inserted)
+    if(found)
     dispatch_respond(cd, RECORD_UPSERTED);
     else
     dispatch_respond(cd, ERR_MISC);
@@ -242,10 +227,8 @@ inline void respond_delete(client_data *const cd, std::string const &table_name,
         return;
     }
 
-    entry proxy(key);
-
     auto &table = glob_table[table_name];
-    auto deleted = table->remove(&proxy.htn);
+    auto deleted = table->remove(&key);
     if(deleted)
     dispatch_respond(cd, RECORD_ERASED);
     else
