@@ -1,10 +1,7 @@
 #pragma once
 
-#include <stdexcept>
 #include <utility>
-
-#define offset_of(class, field) \
-    (reinterpret_cast<unsigned long long>(&((class*)0)->field))
+#include "common.hpp"
 
 enum class RBCOLOR: char
 {
@@ -17,10 +14,11 @@ struct rbnode
     rbnode *p;
     rbnode *l;
     rbnode *r;
+    int count;
     RBCOLOR color;
 
-    rbnode(): p(nullptr), l(nullptr), r(nullptr), color(RBCOLOR::BLACK) {}
-    rbnode(RBCOLOR color): p(nullptr), l(nullptr), r(nullptr), color(color) {}
+    rbnode(): p(nullptr), l(nullptr), r(nullptr), count(1), color(RBCOLOR::BLACK) {}
+    rbnode(RBCOLOR color): p(nullptr), l(nullptr), r(nullptr), count(1), color(color) {}
 
     inline void set_black() noexcept {color = RBCOLOR::BLACK;}
     inline void set_red() noexcept {color = RBCOLOR::RED;}
@@ -45,6 +43,18 @@ class rbtree
 
     using is_comp_nonthrowing = std::is_nothrow_invocable_r<int,Comp,rbnode*,rbnode*>;
 
+    inline void count_update(rbnode *n) noexcept
+    {if(n) n->count = 1 + (n->l?n->l->count:0) + (n->r?n->r->count:0);}
+
+    inline void count_update_propagate(rbnode *n) noexcept
+    {
+        while(n)
+        {
+            count_update(n);
+            n = n->p;
+        }
+    }
+
     void rotl(rbnode *pivot) noexcept
     {
         auto parent = pivot->p;
@@ -60,6 +70,9 @@ class rbtree
         if(!parent) this->root = tmp;
         else if(parent->l == pivot) parent->l = tmp;
         else parent->r = tmp;
+
+        count_update(pivot);
+        count_update(tmp);
     }
 
     void rotr(rbnode *pivot) noexcept
@@ -77,6 +90,9 @@ class rbtree
         if(!parent) this->root = tmp;
         else if(parent->l == pivot) parent->l = tmp;
         else parent->r = tmp;
+
+        count_update(pivot);
+        count_update(tmp);
     }
 
     void restore_rbinvariant_insert(rbnode *n) noexcept
@@ -136,7 +152,7 @@ class rbtree
     {
         if(!n) return;
         rbnode *s = nullptr; // sibling
-        while(n->is_black())
+        while(n && n->is_black())
         {
             if(n == n->p->l)
             {
@@ -257,6 +273,8 @@ class rbtree
         
         restore_rbinvariant_insert(n);
         ++size__;
+
+        count_update_propagate(n);
         
         return n;
     }
@@ -285,21 +303,31 @@ class rbtree
 
         rbnode *tmp = found;
         rbnode *deleted = nullptr;
-
+        rbnode *deletedp = nullptr;
         if(!found->l) 
         {
             deleted = found->r;
+            if(deleted)
+            deletedp = deleted->p;
+            if(deletedp) --deletedp->count;
             moveto(found, deleted);
         }
         else if(!found->r) 
         {
             deleted = found->l;
+            if(deleted)
+            deletedp = deleted->p;
+            if(deletedp) --deletedp->count;
             moveto(found, deleted);
         }
         else
         {
             tmp = next_inorder(found->r);
             deleted = tmp->r;
+            if(deleted)
+            deletedp = deleted->p;
+            else deletedp = tmp->p;
+            if(deletedp) --deletedp->count;
 
             if(tmp != found->r)
             {
@@ -319,6 +347,11 @@ class rbtree
         
         --size__;
         found->p = found->l = found->r = nullptr;
+
+        if(deletedp)
+        count_update_propagate(deletedp);
+        else count_update(this->root);
+
         return found;
     }
 };
