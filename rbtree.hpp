@@ -66,6 +66,7 @@ class rbtree
 
         pivot->p = tmp;
         tmp->p = parent;
+        if(innergc) innergc->p = pivot;
 
         if(!parent) this->root = tmp;
         else if(parent->l == pivot) parent->l = tmp;
@@ -86,6 +87,7 @@ class rbtree
         
         pivot->p = tmp;
         tmp->p = parent;
+        if(innergc) innergc->p = pivot;
         
         if(!parent) this->root = tmp;
         else if(parent->l == pivot) parent->l = tmp;
