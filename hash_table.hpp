@@ -5,7 +5,7 @@
 #include <utility>
 
 template<typename K, auto hash_func = std::hash<K>{}, int H = 8>
-requires (H <= 32)
+requires (H <= 32 && std::is_nothrow_invocable_v<decltype(hash_func),K>)
 class hopscotch_map
 {
     private:
@@ -47,7 +47,7 @@ class hopscotch_map
         v__.resize(nbuckets);
     }
 
-    K *insert(K *key) noexcept
+    K *insert(K *key) noexcept(noexcept(std::declval<K>() == std::declval<K>()))
     {
         AGAIN:
         auto hashval = hash_func(*key);
@@ -130,7 +130,7 @@ class hopscotch_map
         std::unreachable();
     }
 
-    K *lookup(K const *const key) const noexcept
+    K *lookup(K const *const key) const noexcept(noexcept(std::declval<K>() == std::declval<K>()))
     {
         auto hashval = hash_func(*key);
         std::size_t i = hash_correction(hashval);
@@ -150,7 +150,7 @@ class hopscotch_map
         return nullptr;
     }
 
-    K *remove(K const *const key) noexcept
+    K *remove(K const *const key) noexcept(noexcept(std::declval<K>() == std::declval<K>()))
     {
         auto hashval = hash_func(*key);
         std::size_t i = hash_correction(hashval);
