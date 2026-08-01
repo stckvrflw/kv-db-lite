@@ -1,0 +1,183 @@
+#pragma once
+
+#include "common.hpp"
+#include "hash_table.hpp"
+#include "rbtree.hpp"
+
+struct znode
+{
+    double score;
+    std::string name;
+    rbnode rbn;
+};
+
+struct zcomp
+{
+    inline constexpr int operator()(znode *z0, znode *z1) 
+    const noexcept(noexcept(z0->name.compare(z1->name)))
+    {
+        if(z0 == z1) return 0;
+        if(z0->score != z1->score)
+        {
+            if(z0->score < z1->score) return -1;
+            else return 1;
+        }
+        
+        int res = z0->name.compare(z1->name);
+        if(res < 0) return -1;
+        else if(res > 0) return 1;
+
+        return 0;
+    }
+
+    inline constexpr int operator()(rbnode *rz0, rbnode *rz1) 
+    const noexcept(noexcept(this->operator()(std::declval<znode*>(),std::declval<znode*>())))
+    {
+        if(rz0 == rz1) return 0;
+        znode *z0 = container_of(znode,rbn,rz0);
+        znode *z1 = container_of(znode,rbn,rz1);
+        return this->operator()(z0,z1);
+    }
+};
+
+template<class HashKey = std::string, auto treecomp = zcomp{}>
+class zset
+{
+    public:
+    using TreeComp = decltype(treecomp);
+
+    private:
+    rbtree<TreeComp> tree;
+    hopscotch_map<HashKey> map;
+
+    public:
+    zset(): tree(treecomp), map(1ull) {};
+    zset(TreeComp comp): tree(comp), map(1ull) {};
+    zset(TreeComp comp, std::size_t table_size): tree(comp), map(table_size) {}
+
+    znode *zlookup(std::string const &name) const noexcept(noexcept(map.lookup(std::declval<HashKey*>())))
+    {
+        auto found = map.lookup(&name);
+        if(!found) return nullptr;
+
+        return container_of(znode,name,found);
+    }
+
+    znode *zadd(znode *zn) noexcept(
+        noexcept(tree.insert(std::declval<rbnode*>())) &&
+        noexcept(map.insert(std::declval<HashKey*>())) &&
+        noexcept(zlookup(std::declval<std::string>())) &&
+        noexcept(zdel(std::declval<znode*>()))
+    )
+    {
+        if(!zn) return nullptr;
+
+        auto inserted = zlookup(zn->name);
+        if(inserted && zn != inserted)
+        {
+            auto deleted = zdel(inserted);
+            deleted->score = zn->score;
+            inserted = zadd(deleted);
+            assert(deleted == inserted);
+            return inserted;
+        }
+
+        tree.insert(&zn->rbn);
+        map.insert(&zn->name);
+        return zn;
+    }
+
+    znode *zdel(znode *zn) noexcept(noexcept(tree.remove(std::declval<rbnode*>())))
+    {
+        if(!zn) return nullptr;
+
+        znode *removed = container_of(znode,rbn,tree.remove(&zn->rbn));
+        assert(removed == container_of(znode,name,map.remove(&zn->name)));
+
+        return removed;
+    }
+
+    //zn must already be in the set, use lookup first
+    inline znode *zoffset0(znode *zn, int offset = 0) 
+    const noexcept(noexcept(tree.offset_traverse(std::declval<rbnode*>(),std::declval<int>())))
+    {
+        if(!zn) return nullptr;
+
+        auto found = tree.offset_traverse(&zn->rbn, offset);
+        if(!found) return nullptr;
+        return container_of(znode,rbn,found);
+    }
+
+    //greater or equal, can use a proxy object as argument
+    znode *zoffset1(znode *zprox, int offset = 0) 
+    const noexcept(
+        noexcept(tree.offset_traverse(std::declval<rbnode*>(),std::declval<int>())) && 
+        std::is_nothrow_invocable_r_v<int,decltype(treecomp),rbnode*,rbnode*>
+    )
+    {
+        if(!zprox) return nullptr;
+        
+        rbnode *found = nullptr;
+        rbnode *curr = tree.root;
+
+        while(curr)
+        {
+            int comp = treecomp(curr,&zprox->rbn);
+            switch(comp)
+            {
+                case -1: curr = curr->r; break;
+                case 0: found = curr; goto DONE; break;
+                case 1:
+                {
+                    found = curr;
+                    curr = curr->l;
+                } break;
+                default: std::unreachable(); break;
+            }
+        }
+        DONE:
+        if(found) found = tree.offset_traverse(found, offset);
+        
+        return found ? container_of(znode,rbn,found) : nullptr;
+    }
+
+    std::vector<znode*> zquery(znode *zprox, int offset, int limit) const
+    noexcept(
+        noexcept(zoffset0(std::declval<znode*>(), std::declval<int>())) && 
+        noexcept(zoffset1(std::declval<znode*>(), std::declval<int>())) &&
+        noexcept(zrank(std::declval<znode*>()))
+    )
+    {
+        auto s = zoffset1(zprox,offset);
+        if(!s) return {};
+
+        int rank = zrank(s);
+        limit = std::min(tree.size()-rank+1,(std::size_t)limit);
+        std::vector<znode*> res(limit);
+        for(int i = 0; i < limit; ++i)
+        {
+            res[i] = s;
+            s = zoffset0(s,1);
+        }
+
+        return res;
+    }
+
+    // rank is 1 based
+    int zrank(znode *zn) const noexcept(noexcept(tree.get_rank(std::declval<rbnode*>())))
+    {
+        if(!zn) return -1;
+        return tree.get_rank(&zn->rbn);
+    }
+
+    // rank is 1 based
+    znode *zselect(int rank) const noexcept(noexcept(tree.select1(std::declval<int>())))
+    {
+        if(rank < 1) return nullptr;
+        
+        auto selected = tree.select1(rank);
+        if(!selected) return nullptr;
+
+        return container_of(znode,rbn,selected);
+    }
+};

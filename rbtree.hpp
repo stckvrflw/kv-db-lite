@@ -358,4 +358,102 @@ class rbtree
 
         return found;
     }
+
+    rbnode *select0(rbnode *s, int i) const noexcept
+    {
+        int p = s->l ? s->l->count+1 : 1;
+        if(i == p) return s;
+        else if(i < p) return select0(s->l, i);
+        else return select0(s->r, i-p);
+        std::unreachable();
+    }
+
+    // rank is 1-based
+    rbnode *select1(int rank) const noexcept
+    {
+        auto size = [](rbnode *s)__attribute__((always_inline)){return s ? s->count: 0;};
+
+        rbnode *curr = this->root;
+        int sum = size(curr->l) + 1;
+        while(curr)
+        {
+            if(sum == rank) return curr;
+            else if(rank < sum) curr = curr->l;
+            else 
+            {
+                rank -= sum;
+                curr = curr->r;
+            }
+            
+            if(curr) sum = size(curr->l) + 1;
+        }
+
+        return nullptr;
+    }
+
+    rbnode *offset_traverse(rbnode *s, int off) const noexcept(is_comp_nonthrowing::value)
+    {
+        auto size = [](rbnode *s)__attribute__((always_inline)){return s ? s->count : 0;};
+        if(!s) return nullptr;
+
+        while(off)
+        {
+            if(!s) break;
+
+            if(off > 0)
+            {
+                if(off > size(s->r))
+                {
+                    rbnode *p = s->p;
+                    while(p && comp(p,s) != 1) p = p->p;
+                    if(!p) return nullptr;
+                    off -= size(s->r) + 1;
+                    s = p;
+                }
+                else
+                {
+                    if(!s->r) return nullptr;
+                    int gcl = size(s->r->l) + 1;
+                    off -= gcl;
+                    s = s->r;
+                }
+            }
+            else if(off < 0)
+            {
+                if(off < -size(s->l))
+                {
+                    rbnode *p = s->p;
+                    while(p && comp(p,s) != -1) p = p->p;
+                    if(!p) return nullptr;
+                    off += size(s->l) + 1;
+                    s = p;
+                }
+                else
+                {
+                    if(!s->l) return nullptr;
+                    int gcr = size(s->l->r) + 1;
+                    off += gcr;
+                    s = s->l;
+                }
+            }
+        }
+        return s;
+    }
+    
+    int get_rank(rbnode *n) const noexcept(is_comp_nonthrowing::value)
+    {
+        if(!n) return -1;
+
+        int rank = 1;
+        if(n->l) rank += n->l->count;
+
+        rbnode *p = n->p;
+        while(p)
+        {
+            if(comp(p,n) == -1) rank += (p->l ? p->l->count : 0) + 1;
+            p = p->p;
+        }
+
+        return rank;
+    }
 };
