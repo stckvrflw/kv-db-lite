@@ -311,6 +311,7 @@ class rbtree
             deleted = found->r;
             if(deleted)
             deletedp = deleted->p;
+            else deletedp = tmp->p;
             if(deletedp) --deletedp->count;
             moveto(found, deleted);
         }
@@ -319,6 +320,7 @@ class rbtree
             deleted = found->l;
             if(deleted)
             deletedp = deleted->p;
+            else deletedp = tmp->p;
             if(deletedp) --deletedp->count;
             moveto(found, deleted);
         }
