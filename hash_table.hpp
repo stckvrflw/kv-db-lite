@@ -4,7 +4,37 @@
 #include <cassert>
 #include <utility>
 
-template<typename K, auto hash_func = std::hash<K>{}, int H = 8>
+inline const std::vector<std::size_t> prime_growth_factor
+{
+    53,
+    97,
+    193,
+    389,
+    769,
+    1543,
+    3079,
+    6151,
+    12289,
+    24593,
+    49157,
+    98317,
+    196613,
+    393241,
+    786433,
+    1572869,
+    3145739,
+    6291469,
+    12582917,
+    25165843,
+    50331653,
+    100663319,
+    201326611,
+    402653189,
+    805306457,
+    1610612741
+};
+
+template<typename K, auto hash_func = std::hash<K>{}, int H = 8, bool use_prime_growth = false>
 requires (H <= 32 && std::is_nothrow_invocable_v<decltype(hash_func),K>)
 class hopscotch_map
 {
@@ -18,13 +48,22 @@ class hopscotch_map
     };
     std::vector<bucket> v__;
     std::size_t size__;
+    [[no_unique_address]] std::conditional_t<use_prime_growth,unsigned char,std::monostate> pg_idx;
 
     inline unsigned long long hash_correction(unsigned long long hv) const noexcept
     {return hv % v__.size();}
 
-    void rehash() noexcept
+    void rehash() noexcept(!use_prime_growth)
     {
-        std::vector<bucket> tmp(v__.size() * 2 + 1);
+        std::vector<bucket> tmp;
+        if constexpr(use_prime_growth)
+        {
+            ++pg_idx;
+            if(pg_idx >= prime_growth_factor.size()) 
+            throw std::logic_error("Prime growth reached limit.\n"); // for now
+            tmp.resize(prime_growth_factor[pg_idx]);
+        }
+        else tmp.resize(v__.size() * 2 + 1);
         tmp.swap(v__);
         std::size_t lim = size__ + 1;
         size__ = 0;
@@ -44,10 +83,16 @@ class hopscotch_map
     hopscotch_map() = delete;
     hopscotch_map(std::size_t nbuckets): size__(0)
     {
+        if constexpr(use_prime_growth)
+        {
+            pg_idx = 0;
+            v__.resize(prime_growth_factor[pg_idx]);
+        }
+        else
         v__.resize(nbuckets);
     }
 
-    K *insert(K *key) noexcept(noexcept(std::declval<K>() == std::declval<K>()))
+    K *insert(K *key) noexcept(noexcept(std::declval<K>() == std::declval<K>()) && noexcept(rehash()))
     {
         AGAIN:
         auto hashval = hash_func(*key);
