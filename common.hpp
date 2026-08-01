@@ -23,6 +23,9 @@ extern "C"
 #define offset_of(class, field) \
     (reinterpret_cast<unsigned long long>(&((class*)0)->field))
 
+#define container_of(class,sentinel,ptr) \
+    ((class*)((char*)ptr-offset_of(class,sentinel)))
+
 #define get_field(class,sentinel,ptr,field) \
     (((class*)((char*)ptr-offset_of(class,sentinel)))->field)
 
