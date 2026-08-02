@@ -34,8 +34,8 @@ inline const std::vector<std::size_t> prime_growth_factor
     1610612741
 };
 
-template<typename K, auto hash_func = std::hash<K>{}, int H = 8, bool use_prime_growth = false>
-requires (H <= 32 && std::is_nothrow_invocable_v<decltype(hash_func),K>)
+template<typename K, auto hash_func = std::hash<K>{}, int H = 8, bool use_prime_growth = true>
+requires (H > 0 && H <= 32 && std::is_nothrow_invocable_v<decltype(hash_func),K> && noexcept(*std::declval<K*>() == *std::declval<K*>()))
 class hopscotch_map
 {
     private:
@@ -48,6 +48,7 @@ class hopscotch_map
     };
     std::vector<bucket> v__;
     std::size_t size__;
+    double load_factor__;
     [[no_unique_address]] std::conditional_t<use_prime_growth,unsigned char,std::monostate> pg_idx;
 
     inline unsigned long long hash_correction(unsigned long long hv) const noexcept
@@ -60,7 +61,7 @@ class hopscotch_map
         {
             ++pg_idx;
             if(pg_idx >= prime_growth_factor.size()) 
-            throw std::logic_error("Prime growth reached limit.\n"); // for now
+            throw std::logic_error("Next prime growth is beyond limit.\n"); // for now
             tmp.resize(prime_growth_factor[pg_idx]);
         }
         else tmp.resize(v__.size() * 2 + 1);
@@ -79,25 +80,30 @@ class hopscotch_map
         }
     }
 
+    inline bool is_key_eq(K const*const &a, K const*const &b) const noexcept
+    {return a ? *a == *b : false;}
+
     public:
     hopscotch_map() = delete;
-    hopscotch_map(std::size_t nbuckets): size__(0)
+    hopscotch_map(std::size_t nbuckets): size__(0), load_factor__(0.75)
     {
         if constexpr(use_prime_growth)
         {
-            pg_idx = 0;
+            pg_idx = std::lower_bound(prime_growth_factor.begin(), prime_growth_factor.end(), nbuckets) - prime_growth_factor.begin();
+            if(nbuckets > prime_growth_factor[pg_idx]) pg_idx += 1;
+            if(pg_idx >= prime_growth_factor.size()) throw std::logic_error("Requested prime size is beyond limit."); // for now
             v__.resize(prime_growth_factor[pg_idx]);
         }
         else
         v__.resize(nbuckets);
     }
 
-    K *insert(K *key) noexcept(noexcept(std::declval<K>() == std::declval<K>()) && noexcept(rehash()))
+    K *insert(K *key) noexcept
     {
-        AGAIN:
         auto hashval = hash_func(*key);
+        AGAIN:
         std::size_t i = hash_correction(hashval);
-        bool is_key_equal = hashval == v__[i].hashval ? v__[i].key ? *key == *v__[i].key : false : false;
+        bool is_key_equal = hashval != v__[i].hashval ? false : is_key_eq(v__[i].key,key);
         if(v__[i].home == -1)
         {
             v__[i].hashval = hashval;
@@ -117,7 +123,7 @@ class hopscotch_map
             std::size_t ji_dist = 1;
             while(v__[j].home != -1 && j != i)
             {
-                is_key_equal = hashval == v__[j].hashval ? v__[j].key ? *key == *v__[j].key : false : false;
+                is_key_equal = hashval != v__[j].hashval ? false : is_key_eq(v__[j].key,key);
                 if(is_key_equal)
                 {
                     return v__[j].key;
@@ -125,7 +131,7 @@ class hopscotch_map
                 j = (j+1) % v__.size();
                 ++ji_dist;
             }
-            if(j == i)
+            if(j == i || current_load() > load_factor__)
             {
                 rehash();
                 goto AGAIN;
@@ -175,7 +181,7 @@ class hopscotch_map
         std::unreachable();
     }
 
-    K *lookup(K const *const key) const noexcept(noexcept(std::declval<K>() == std::declval<K>()))
+    K *lookup(K const *const key) const noexcept
     {
         auto hashval = hash_func(*key);
         std::size_t i = hash_correction(hashval);
@@ -185,7 +191,7 @@ class hopscotch_map
             int constexpr bitlen = std::countl_zero(static_cast<decltype(bucket::hop_info)>(0));
             int offset = bitlen - (std::countl_zero(hop_info) + 1);
             auto curr = (i+offset)%v__.size();
-            bool is_key_equal = hashval == v__[curr].hashval ? v__[curr].key ? *key == *v__[curr].key : false : false;
+            bool is_key_equal = hashval != v__[curr].hashval ? false : is_key_eq(v__[curr].key,key);
             
             if(is_key_equal) return v__[curr].key;
 
@@ -195,7 +201,7 @@ class hopscotch_map
         return nullptr;
     }
 
-    K *remove(K const *const key) noexcept(noexcept(std::declval<K>() == std::declval<K>()))
+    K *remove(K const *const key) noexcept
     {
         auto hashval = hash_func(*key);
         std::size_t i = hash_correction(hashval);
@@ -205,7 +211,7 @@ class hopscotch_map
             int constexpr bitlen = std::countl_zero(static_cast<decltype(bucket::hop_info)>(0));
             int offset = bitlen - (std::countl_zero(hop_info) + 1);
             auto curr = (i+offset)%v__.size();
-            bool is_key_equal = hashval == v__[curr].hashval ? v__[curr].key ? *key == *v__[curr].key : false : false;
+            bool is_key_equal = hashval != v__[curr].hashval ? false : is_key_eq(v__[curr].key,key);
 
             if(is_key_equal)
             {
@@ -233,6 +239,12 @@ class hopscotch_map
     std::size_t size() const noexcept
     {return size__;}
 
-    double load_factor() const noexcept
+    double current_load() const noexcept
     {return static_cast<double>(size__) / v__.size();}
+
+    double load_factor() const noexcept
+    {return load_factor__;}
+
+    void load_factor(double new_load_factor) noexcept
+    {load_factor__ = new_load_factor;}
 };
