@@ -409,7 +409,13 @@ int main()
                     }
                     std::cout << "Finished responding.\n";
 
-                    if(ret != -1) cd->want_write = false;
+                    if(ret != -1) 
+                    {
+                        cd->want_write = false;
+                        cd->outoffset = HEADER_SIZ;
+                        cd->inoffset = 0;
+                        cd->nprocessed = 0;
+                    }
                 }
             }
         }
