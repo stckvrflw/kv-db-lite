@@ -51,9 +51,9 @@ class zset
     hopscotch_map<HashKey> map;
 
     public:
-    zset(): tree(treecomp), map(1ull) {};
-    zset(TreeComp comp): tree(comp), map(1ull) {};
-    zset(TreeComp comp, std::size_t table_size): tree(comp), map(table_size) {}
+    zset() noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(treecomp), map(1ull) {};
+    zset(TreeComp comp) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(1ull) {};
+    zset(TreeComp comp, std::size_t table_size) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(table_size) {}
 
     znode *zlookup(std::string const &name) const noexcept(noexcept(map.lookup(std::declval<HashKey*>())))
     {

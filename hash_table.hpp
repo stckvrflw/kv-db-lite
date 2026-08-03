@@ -85,7 +85,7 @@ class hopscotch_map
 
     public:
     hopscotch_map() = delete;
-    hopscotch_map(std::size_t nbuckets): size__(0), load_factor__(0.75)
+    hopscotch_map(std::size_t nbuckets) noexcept(!use_prime_growth): size__(0), load_factor__(0.75)
     {
         if constexpr(use_prime_growth)
         {

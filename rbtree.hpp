@@ -17,8 +17,8 @@ struct rbnode
     int count;
     RBCOLOR color;
 
-    rbnode(): p(nullptr), l(nullptr), r(nullptr), count(1), color(RBCOLOR::BLACK) {}
-    rbnode(RBCOLOR color): p(nullptr), l(nullptr), r(nullptr), count(1), color(color) {}
+    rbnode() noexcept: p(nullptr), l(nullptr), r(nullptr), count(1), color(RBCOLOR::BLACK) {}
+    rbnode(RBCOLOR color) noexcept: p(nullptr), l(nullptr), r(nullptr), count(1), color(color) {}
 
     inline void set_black() noexcept {color = RBCOLOR::BLACK;}
     inline void set_red() noexcept {color = RBCOLOR::RED;}
@@ -226,7 +226,7 @@ class rbtree
 
     public:
     rbtree() = delete;
-    rbtree(Comp comp): root(nullptr), size__(0), comp(comp) {}
+    rbtree(Comp comp) noexcept: root(nullptr), size__(0), comp(comp) {}
 
     std::size_t size() const noexcept {return size__;}
 
