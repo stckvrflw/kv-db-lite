@@ -230,7 +230,10 @@ inline void respond_delete(client_data *const cd, std::string const &table_name,
     auto &table = glob_table[table_name];
     auto deleted = table->remove(&key);
     if(deleted)
-    dispatch_respond(cd, RECORD_ERASED);
+    {
+        dispatch_respond(cd, RECORD_ERASED);
+        delete deleted;
+    }
     else
     dispatch_respond(cd, KEY_NOT_EXIST);
 }
