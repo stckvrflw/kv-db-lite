@@ -95,7 +95,7 @@ int main(int argc, char *argv[])
 
     std::vector<std::string> const prompts =
     {
-        "4 NEWTABLE",
+        "99 NEWTABLE",
         "0 NEWTABLE",
         "0 NEWTABLE",
         "1 NEWTABLE 69",
@@ -111,6 +111,28 @@ int main(int argc, char *argv[])
     };
 
     query_pipelined(fd, prompts);
+    
+    std::cout << "\n\n";
+
+    std::vector<std::string> const prompt_zset = 
+    {
+        "4 NEWZSET",
+        "5 NEWZSET 0.1 bart",
+        "5 NEWZSET 0.2 lisa",
+        "5 NEWZSET 0.3 homer",
+        "5 NNEWZSETT 0.3 homer",
+        "6 NEWZSET lisa",
+        "7 NEWZSET lisa",
+        "6 NEWZSET lisa",
+        "8 NEWZSET 0.1 bart 0 2",
+        "9 NEWZSET homer",
+        "10 NEWZSET 1",
+        "8 NEWZSET 0.4 apu 0 5",
+        "10 NEWZSET -1",
+        "10 NEWZSET 3"
+    };
+
+    query_pipelined(fd, prompt_zset);
     
     close(fd);
 

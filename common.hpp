@@ -35,6 +35,13 @@ enum class COMMAND
     READ,
     UPSERT,
     DELETE,
+    CREATE_ZSET,
+    ZADD,
+    ZLOOKUP,
+    ZREM,
+    ZQUERY,
+    ZRANK,
+    ZSELECT,
     UNKNOWN
 };
 
