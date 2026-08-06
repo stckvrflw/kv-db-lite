@@ -54,53 +54,8 @@ class hopscotch_map
     inline unsigned long long hash_correction(unsigned long long hv) const noexcept
     {return hv % v__.size();}
 
-    void rehash() noexcept(!use_prime_growth)
+    K *insert__(K *key, unsigned long long hashval) noexcept(noexcept(rehash()))
     {
-        std::vector<bucket> tmp;
-        if constexpr(use_prime_growth)
-        {
-            ++pg_idx;
-            if(pg_idx >= prime_growth_factor.size()) 
-            throw std::logic_error("Next prime growth is beyond limit.\n"); // for now
-            tmp.resize(prime_growth_factor[pg_idx]);
-        }
-        else tmp.resize(v__.size() * 2 + 1);
-        tmp.swap(v__);
-        std::size_t lim = size__ + 1;
-        size__ = 0;
-
-        std::size_t cnt = 0;
-        for(auto &b: tmp)
-        {
-            if(b.home != -1) 
-            {
-                this->insert(b.key);
-                if(++cnt == lim) break;
-            }
-        }
-    }
-
-    inline bool is_key_eq(K const*const &a, K const*const &b) const noexcept
-    {return a ? *a == *b : false;}
-
-    public:
-    hopscotch_map() = delete;
-    hopscotch_map(std::size_t nbuckets) noexcept(!use_prime_growth): size__(0), load_factor__(0.75)
-    {
-        if constexpr(use_prime_growth)
-        {
-            pg_idx = std::lower_bound(prime_growth_factor.begin(), prime_growth_factor.end(), nbuckets) - prime_growth_factor.begin();
-            if(nbuckets > prime_growth_factor[pg_idx]) pg_idx += 1;
-            if(pg_idx >= prime_growth_factor.size()) throw std::logic_error("Requested prime size is beyond limit."); // for now
-            v__.resize(prime_growth_factor[pg_idx]);
-        }
-        else
-        v__.resize(nbuckets);
-    }
-
-    K *insert(K *key) noexcept
-    {
-        auto hashval = hash_func(*key);
         AGAIN:
         std::size_t i = hash_correction(hashval);
         bool is_key_equal = hashval != v__[i].hashval ? false : is_key_eq(v__[i].key,key);
@@ -179,6 +134,56 @@ class hopscotch_map
             return key;
         }
         std::unreachable();
+    }
+
+    void rehash() noexcept(!use_prime_growth)
+    {
+        std::vector<bucket> tmp;
+        if constexpr(use_prime_growth)
+        {
+            ++pg_idx;
+            if(pg_idx >= prime_growth_factor.size()) 
+            throw std::logic_error("Next prime growth is beyond limit.\n"); // for now
+            tmp.resize(prime_growth_factor[pg_idx]);
+        }
+        else tmp.resize(v__.size() * 2 + 1);
+        tmp.swap(v__);
+        std::size_t lim = size__ + 1;
+        size__ = 0;
+
+        std::size_t cnt = 0;
+        for(auto &b: tmp)
+        {
+            if(b.home != -1) 
+            {
+                this->insert__(b.key, b.hashval);
+                if(++cnt == lim) break;
+            }
+        }
+    }
+
+    inline bool is_key_eq(K const*const &a, K const*const &b) const noexcept
+    {return a ? *a == *b : false;}
+
+    public:
+    hopscotch_map() = delete;
+    hopscotch_map(std::size_t nbuckets) noexcept(!use_prime_growth): size__(0), load_factor__(0.75)
+    {
+        if constexpr(use_prime_growth)
+        {
+            pg_idx = std::lower_bound(prime_growth_factor.begin(), prime_growth_factor.end(), nbuckets) - prime_growth_factor.begin();
+            if(nbuckets > prime_growth_factor[pg_idx]) pg_idx += 1;
+            if(pg_idx >= prime_growth_factor.size()) throw std::logic_error("Requested prime size is beyond limit."); // for now
+            v__.resize(prime_growth_factor[pg_idx]);
+        }
+        else
+        v__.resize(nbuckets);
+    }
+
+    K *insert(K *key) noexcept(noexcept(insert__(std::declval<K*>(),std::declval<unsigned long long>())))
+    {
+        auto hashval = hash_func(*key);
+        return insert__(key, hashval);
     }
 
     K *lookup(K const *const key) const noexcept
