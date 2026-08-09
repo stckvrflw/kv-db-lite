@@ -14,6 +14,7 @@
 #include "common.hpp"
 #include "hash_table.hpp"
 #include "zset.hpp"
+#include "ttl.hpp"
 
 extern "C"
 {
@@ -30,9 +31,13 @@ struct client_data
     size_t outoffset;
     unsigned nprocessed;
     bool want_write;
+    my_timestamp expired;
 
     client_data(): inbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), outbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), 
-    inoffset(0), outoffset(HEADER_SIZ), nprocessed(0), want_write(false) {}
+    inoffset(0), outoffset(HEADER_SIZ), nprocessed(0), want_write(false), expired(my_timestamp{}) {}
+
+    client_data(my_timestamp exp): inbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), outbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), 
+    inoffset(0), outoffset(HEADER_SIZ), nprocessed(0), want_write(false), expired(exp) {}
 };
 
 static int read_until_eagain(int clientfd, std::vector<char> &inbuf, size_t &offset)
@@ -177,6 +182,8 @@ std::string_view constexpr ZLOOKUP_NIL("Znode does not exist.");
 std::string_view constexpr ZREM("Zrem success.");
 std::string_view constexpr ZQUERY_NONE("[NONE]");
 std::string_view constexpr ZSELECT_OOB("Rank is not in the set.");
+
+std::string_view constexpr CONN_EXPIRED("Connection timed out.");
 
 inline void dispatch_respond(client_data *cd, std::string_view resp)
 {
@@ -432,6 +439,12 @@ inline void respond_zset_zselect(client_data *const cd, std::string const &zset_
     }
 }
 
+inline void respond_connection_expired(client_data *const cd)
+{
+    dispatch_respond(cd, CONN_EXPIRED);
+    cd->nprocessed++;
+}
+
 void process_remaining_reqs(client_data *const cd)
 {
     unsigned nreqs = *reinterpret_cast<unsigned*>(&cd->inbuf[0]);
@@ -454,8 +467,8 @@ void process_remaining_reqs(client_data *const cd)
         std::vector<std::string> v;
         v.reserve(6);
         std::stringstream ss(req);
-        std::string word;
-        while(ss >> word) v.push_back(word);
+        v.push_back({});
+        while(ss >> v.back()) v.push_back({});
 
         auto comm = get_command(std::stoul(v[0]));
 
@@ -526,11 +539,30 @@ int main()
         die("epoll_add error. " + std::string(__FILE__) + " line: " + std::to_string(__LINE__));
     }
     
-    std::cout << "Using hopscotch hash table.\n"; 
-    std::unordered_map<int,std::unique_ptr<client_data>> um;
+    timer timekeeper = timer();
+    hopscotch_map<int> um(1);
+    std::vector<int> processed;
+    processed.reserve(MAX_EVENTS);
+
     while(true)
     {
-        int neventsready = epoll_wait(epollfd, evs.data(), MAX_EVENTS, 1000);
+        auto get_duration = [](my_timestamp const &now, my_timestamp const &future) __attribute__((always_inline)) -> int
+        {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::duration<double,std::milli>(future-now))
+            .count();
+        };
+
+        auto now = std::chrono::steady_clock::now();
+        int epolltimeout = -1;
+        if(!timekeeper.empty())
+        {
+            epolltimeout = get_duration(now, timekeeper.next_deadline());
+            timekeeper.advance();
+        }
+        int neventsready = epoll_wait(epollfd, evs.data(), MAX_EVENTS, epolltimeout);
+        now = std::chrono::steady_clock::now();
+
         for(int i = 0; i < neventsready; ++i)
         {
             auto &ev = evs[i];
@@ -559,10 +591,10 @@ int main()
                     std::string client_addr_str = print_addr(client_addr);
                     std::cout << "New client: " << client_addr_str << "\n";
                     
-                    auto newcd = std::unique_ptr<client_data>(new client_data());
+                    auto newcd = new client_data();
                     newcd->addr = client_addr;
                     newcd->fd = connfd;
-                    um[connfd] = std::move(newcd);
+                    um.insert(&newcd->fd);
                     
                     struct epoll_event newev;
                     newev.data.fd = connfd;
@@ -572,12 +604,42 @@ int main()
                         msg("error registering client event.");
                         close(connfd);
                     }
+
+                    processed.push_back(connfd);
                 }
             }
             else
             {
+                auto delete_client = [&um,&epollfd](int clientfd)__attribute__((always_inline))
+                {
+                    auto k = um.remove(&clientfd);
+                    delete container_of(client_data,fd,k);
+                    epoll_ctl(epollfd, EPOLL_CTL_DEL, clientfd, nullptr);
+                    close(clientfd);
+                };
                 int clientfd = efd;
-                client_data *cd = um[clientfd].get();
+                client_data *cd = container_of(client_data,fd,um.lookup(&clientfd));
+
+                if(cd->expired < now)
+                {
+                    respond_connection_expired(cd);
+                    respond_to_client(cd);
+
+                    int ret = -1;
+                    while((ret=write_until_eagain(clientfd, cd->outbuf, cd->outoffset, 0)) < cd->outoffset)
+                    {
+                        if(ret == -1)
+                        {
+                            std::cout << "error during write_until_eagain.\n";
+                            break;
+                        }
+                    }
+                    std::string client_addr_str = print_addr(cd->addr);
+                    std::cout << "Client " << client_addr_str << " timed out.\n";
+                    delete_client(clientfd);
+                    continue;
+                }
+
                 if(ev.events & EPOLLIN)
                 {
                     int ret = read_until_eagain(clientfd, cd->inbuf, cd->inoffset);
@@ -588,12 +650,12 @@ int main()
                         std::string client_addr_str = print_addr(cd->addr);
                         std::cout << "Client " << client_addr_str << " closed.\n";
 
-                        um.erase(clientfd);
-                        close(clientfd);
+                        delete_client(clientfd);
                         continue;
                     }
                     
                     process_remaining_reqs(cd);
+                    processed.push_back(clientfd);
                 }
                 if(ev.events & EPOLLOUT && cd->want_write)
                 {
@@ -605,8 +667,7 @@ int main()
                         if(ret == -1)
                         {
                             std::cout << "error during write_until_eagain.\n";
-                            um.erase(clientfd);
-                            close(clientfd);
+                            delete_client(clientfd);
                             break;
                         }
                     }
@@ -619,8 +680,24 @@ int main()
                         cd->inoffset = 0;
                         cd->nprocessed = 0;
                     }
+                    processed.push_back(clientfd);
                 }
             }
+        }
+
+        {
+        using namespace std::literals::chrono_literals;
+        auto now = std::chrono::steady_clock::now();
+        if(!processed.empty())
+        {
+            for(int fd: processed) 
+            {
+                auto cd = container_of(client_data,fd,um.lookup(&fd));
+                cd->expired = now + 1500ms;
+            }
+            timekeeper.register_epoch(now + 1500ms);
+            processed.clear();
+        }
         }
     }
 
