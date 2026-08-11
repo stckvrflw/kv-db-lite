@@ -131,9 +131,9 @@ struct Entry
     TYPE_INFO ti;
 
     Entry() = default;
-    Entry(K key, TYPE_INFO ti): key(key), ti(ti){}
-    Entry(K key, std::string value): key(key), sv(value), ti(TYPE_INFO::STRING){}
-    Entry(K key, zset<std::string> value): key(key), zv(value), ti(TYPE_INFO::ZSET){}
+    Entry(K &&key, TYPE_INFO ti): key(std::move(key)), ti(ti){}
+    Entry(K &&key, std::string &&value): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING){}
+    Entry(K &&key, zset<std::string> &&value): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET){}
 
     ~Entry()
     {
@@ -278,13 +278,12 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
         switch(e->ti)
         {
             case TYPE_INFO::STRING:
-            get_field(entry,key,found,sv) = value;
+            get_field(entry,key,found,sv) = std::move(value);
             break;
             case TYPE_INFO::ZSET:
             {
                 e->zv.~zset();
-                new(&e->sv) std::string();
-                get_field(entry,key,found,sv) = value;
+                new(&e->sv) std::string(std::move(value));
                 e->ti = TYPE_INFO::STRING;
             }
             break;
@@ -295,7 +294,7 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
     }
     else
     {
-        entry *newentry = new entry(key, value);
+        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), std::move(*const_cast<std::string*>(&value)));
         found = table->insert(&newentry->key);
     }
 
@@ -377,7 +376,7 @@ inline void respond_zset_zadd(client_data *const cd, std::string const &table_na
         return;
     }
     double scr = std::stod(score);
-    znode *zn = new znode{.score=scr, .name=name};
+    znode *zn = new znode{.score=scr, .name=std::move(name)};
     auto inserted = e->zv.zadd(zn);
 
     if(!inserted)
@@ -481,7 +480,7 @@ inline void respond_zset_zquery
         return;
     }
     auto &zset = e->zv;
-    znode prox{.score=scr, .name=name};
+    znode prox{.score=scr, .name=std::move(name)};
     auto result = zset.zquery(&prox,off,lim);
 
     if(result.empty())
