@@ -336,17 +336,8 @@ inline void respond_to_zset(client_data *const cd, std::string const &table_name
     auto found = table->lookup(&key);
     if(!found)
     {
-        entry *newentry = new entry(key, TYPE_INFO::ZSET);
-
-        // METHOD 1
-        // new(&newentry->zv) zset<std::string>();
-
-        // METHOD 2
-        zset<std::string>().swap(newentry->zv);
-
-        // auto tmp = zset<std::string>();
-        // using std::swap;
-        // swap(tmp, newentry->zv);
+        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET);
+        new(&newentry->zv) zset<std::string>();
         found = table->insert(&newentry->key);
     }
     else
@@ -358,16 +349,7 @@ inline void respond_to_zset(client_data *const cd, std::string const &table_name
             return;
         }
         e->sv.~basic_string();
-
-        // METHOD 1
-        // new(&e->zv) zset<std::string>();
-
-        // METHOD 2
-        zset<std::string>().swap(e->zv);
-
-        // auto tmp = zset<std::string>();
-        // using std::swap;
-        // swap(tmp, e->zv);
+        new(&e->zv) zset<std::string>();
         e->ti = TYPE_INFO::ZSET;
     }
 
