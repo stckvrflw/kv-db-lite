@@ -1,5 +1,3 @@
-#include <cstdint>
-#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <iostream>
@@ -7,7 +5,6 @@
 #include <sstream>
 #include <cstring>
 #include <unordered_map>
-#include <memory>
 #include <csignal>
 #include <utility>
 
@@ -116,30 +113,50 @@ void handle_SIGINT(int signal)
     std::exit(signal);
 }
 
-enum class TYPE_INFO: char
+enum class TYPE_INFO: int
 {
     STRING,
     ZSET
 };
 
-template<class K, class V, TYPE_INFO ti>
+template<class K>
 struct Entry
 {
     K key;
-    V value;
-    rbnode rbn;
-    TYPE_INFO const type_info = ti;
+    union
+    {
+        std::string sv;
+        zset<std::string> zv;
+    };
+    TYPE_INFO ti;
 
     Entry() = default;
-    Entry(K key): key(key) {}
-    Entry(K key, V value): key(key), value(value) {}
+    Entry(K key, TYPE_INFO ti): key(key), ti(ti){}
+    Entry(K key, std::string value): key(key), sv(value), ti(TYPE_INFO::STRING){}
+    Entry(K key, zset<std::string> value): key(key), zv(value), ti(TYPE_INFO::ZSET){}
+
+    ~Entry()
+    {
+        switch(ti)
+        {
+            case TYPE_INFO::STRING:
+            sv.~basic_string();
+            break;
+
+            case TYPE_INFO::ZSET:
+            zv.~zset();
+            break;
+
+            default:
+            std::unreachable();
+            break;
+        }
+    }
 };
 
-using entry = Entry<std::string, std::string, TYPE_INFO::STRING>;
-using sorted_set = Entry<std::string, zset<std::string>, TYPE_INFO::ZSET>;
+using entry = Entry<std::string>;
 
-std::unordered_map<std::string, hopscotch_map<decltype(entry::key)>*> glob_table;
-std::unordered_map<std::string, zset<>*> glob_zset_table; 
+std::unordered_map<std::string, hopscotch_map<std::string>*> glob_table;
 
 COMMAND get_command(unsigned data)
 {
@@ -149,7 +166,7 @@ COMMAND get_command(unsigned data)
         case 1: return COMMAND::READ; break;
         case 2: return COMMAND::UPSERT; break;
         case 3: return COMMAND::DELETE; break;
-        case 4: return COMMAND::CREATE_ZSET; break;
+        case 4: return COMMAND::TO_ZSET; break;
 
         case 5: return COMMAND::ZADD; break;
         case 6: return COMMAND::ZLOOKUP; break;
@@ -164,7 +181,6 @@ COMMAND get_command(unsigned data)
     std::unreachable();
 }
 
-std::string_view constexpr REQ_ERROR("Buffer corrupt during transmission.");
 std::string_view constexpr REQ_UNKNOWN("Request Invalid.");
 std::string_view constexpr TABLE_EXIST("Table already exist.");
 std::string_view constexpr TABLE_NOT_EXIST("Table does not exist.");
@@ -174,15 +190,15 @@ std::string_view constexpr RECORD_UPSERTED("Record inserted/updated.");
 std::string_view constexpr RECORD_ERASED("Record deleted.");
 std::string_view constexpr ERR_MISC("Error during operation.");
 
-std::string_view constexpr ZSET_EXIST("Zset already exist.");
-std::string_view constexpr ZSET_NOT_EXIST("Zset does not exist.");
-std::string_view constexpr ZSET_CREATED("Zset created.");
 std::string_view constexpr ZADD("Zadd success.");
 std::string_view constexpr ZLOOKUP_NIL("Znode does not exist.");
 std::string_view constexpr ZREM("Zrem success.");
 std::string_view constexpr ZQUERY_NONE("[NONE]");
 std::string_view constexpr ZSELECT_OOB("Rank is not in the set.");
+std::string_view constexpr NOT_A_ZSET("Type mismatch: not a Zset.");
+std::string_view constexpr ALREADY_ZSET("Associated value is already a Zset.");
 
+std::string_view constexpr ARG_COUNT_ERROR("Need more arguments for given command.");
 std::string_view constexpr CONN_EXPIRED("Connection timed out.");
 
 inline void dispatch_respond(client_data *cd, std::string_view resp)
@@ -220,7 +236,7 @@ inline void respond_read(client_data *const cd, std::string const &table_name, s
         return;
     }
 
-    auto &table = glob_table[table_name];
+    auto table = glob_table[table_name];
     auto found = table->lookup(&key);
     if(!found)
     {
@@ -228,8 +244,22 @@ inline void respond_read(client_data *const cd, std::string const &table_name, s
         return;
     }
 
-    std::string_view result = get_field(entry,key,found,value);
-    dispatch_respond(cd, result);
+    entry *e = container_of(entry,key,found);
+    switch(e->ti)
+    {
+        case TYPE_INFO::STRING:
+        dispatch_respond(cd, e->sv);
+        break;
+        case TYPE_INFO::ZSET:
+        {
+        std::string res = "[Zset of size " + std::to_string(e->zv.size()) + ']';
+        dispatch_respond(cd, res);
+        }
+        break;
+        default:
+        std::unreachable();
+        break;
+    }
 }
 
 inline void respond_upsert(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &value)
@@ -240,9 +270,29 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
         return;
     }
 
-    auto &table = glob_table[table_name];
+    auto table = glob_table[table_name];
     auto found = table->lookup(&key);
-    if(found) get_field(entry,key,found,value) = value;
+    if(found) 
+    {
+        entry *e = container_of(entry,key,found);
+        switch(e->ti)
+        {
+            case TYPE_INFO::STRING:
+            get_field(entry,key,found,sv) = value;
+            break;
+            case TYPE_INFO::ZSET:
+            {
+                e->zv.~zset();
+                new(&e->sv) std::string();
+                get_field(entry,key,found,sv) = value;
+                e->ti = TYPE_INFO::STRING;
+            }
+            break;
+            default:
+            std::unreachable();
+            break;
+        }
+    }
     else
     {
         entry *newentry = new entry(key, value);
@@ -268,42 +318,85 @@ inline void respond_delete(client_data *const cd, std::string const &table_name,
     if(deleted)
     {
         dispatch_respond(cd, RECORD_ERASED);
-        delete deleted;
+        delete container_of(entry,key,deleted);
     }
     else
     dispatch_respond(cd, KEY_NOT_EXIST);
 }
 
-inline bool is_zset_exist(std::string const &zset_name)
+inline void respond_to_zset(client_data *const cd, std::string const &table_name, std::string const &key)
 {
-    return glob_zset_table.contains(zset_name);
-}
-
-inline void respond_zset_create(client_data *const cd, std::string const &zset_name)
-{
-    if(is_zset_exist(zset_name))
+    if(!is_table_exist(table_name))
     {
-        dispatch_respond(cd, ZSET_EXIST);
+        dispatch_respond(cd, TABLE_NOT_EXIST);
         return;
     }
 
-    auto zs = new zset();
-    glob_zset_table[zset_name] = zs;
-    dispatch_respond(cd, ZSET_CREATED);
+    auto table = glob_table[table_name];
+    auto found = table->lookup(&key);
+    if(!found)
+    {
+        entry *newentry = new entry(key, TYPE_INFO::ZSET);
+
+        // METHOD 1
+        // new(&newentry->zv) zset<std::string>();
+
+        // METHOD 2
+        zset<std::string>().swap(newentry->zv);
+
+        // auto tmp = zset<std::string>();
+        // using std::swap;
+        // swap(tmp, newentry->zv);
+        found = table->insert(&newentry->key);
+    }
+    else
+    {
+        entry *e = container_of(entry,key,found);
+        if(e->ti == TYPE_INFO::ZSET)
+        {
+            dispatch_respond(cd, ALREADY_ZSET);
+            return;
+        }
+        e->sv.~basic_string();
+
+        // METHOD 1
+        // new(&e->zv) zset<std::string>();
+
+        // METHOD 2
+        zset<std::string>().swap(e->zv);
+
+        // auto tmp = zset<std::string>();
+        // using std::swap;
+        // swap(tmp, e->zv);
+        e->ti = TYPE_INFO::ZSET;
+    }
+
+    if(found)
+    dispatch_respond(cd, RECORD_UPSERTED);
+    else
+    dispatch_respond(cd, ERR_MISC);
 }
 
-inline void respond_zset_zadd(client_data *const cd, std::string const &zset_name, std::string const &score, std::string const &name)
+inline void respond_zset_zadd(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &score, std::string const &name)
 {
-    if(!is_zset_exist(zset_name))
+    if(!is_table_exist(table_name))
     {
-        dispatch_respond(cd, ZSET_NOT_EXIST);
+        dispatch_respond(cd, TABLE_NOT_EXIST);
         return;
     }
 
-    auto zset = glob_zset_table[zset_name];
+    auto table = glob_table[table_name];
+    auto found = table->lookup(&key);
+    
+    entry *e = container_of(entry,key,found);
+    if(e->ti != TYPE_INFO::ZSET)
+    {
+        dispatch_respond(cd, NOT_A_ZSET);
+        return;
+    }
     double scr = std::stod(score);
     znode *zn = new znode{.score=scr, .name=name};
-    auto inserted = zset->zadd(zn);
+    auto inserted = e->zv.zadd(zn);
 
     if(!inserted)
     {
@@ -314,17 +407,24 @@ inline void respond_zset_zadd(client_data *const cd, std::string const &zset_nam
     dispatch_respond(cd, ZADD);
 }
 
-inline void respond_zset_zlookup(client_data *const cd, std::string const &zset_name, std::string const &name)
+inline void respond_zset_zlookup(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &name)
 {
-    if(!is_zset_exist(zset_name))
+    if(!is_table_exist(table_name))
     {
-        dispatch_respond(cd, ZSET_NOT_EXIST);
+        dispatch_respond(cd, TABLE_NOT_EXIST);
         return;
     }
 
-    auto zset = glob_zset_table[zset_name];
-    auto found = zset->zlookup(name);
+    auto table = glob_table[table_name];
+    auto ptr = table->lookup(&key);
 
+    entry *e = container_of(entry,key,ptr);
+    if(e->ti != TYPE_INFO::ZSET)
+    {
+        dispatch_respond(cd, NOT_A_ZSET);
+        return;
+    }
+    auto found = e->zv.zlookup(name);
     if(!found)
     dispatch_respond(cd, ZLOOKUP_NIL);
     else
@@ -334,27 +434,33 @@ inline void respond_zset_zlookup(client_data *const cd, std::string const &zset_
     }
 }
 
-inline void respond_zset_zrem(client_data *const cd, std::string const &zset_name, std::string const &name)
+inline void respond_zset_zrem(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &name)
 {
-    if(!is_zset_exist(zset_name))
+    if(!is_table_exist(table_name))
     {
-        dispatch_respond(cd, ZSET_NOT_EXIST);
+        dispatch_respond(cd, TABLE_NOT_EXIST);
         return;
     }
 
-    auto zset = glob_zset_table[zset_name];
-    auto exist = zset->zlookup(name);
+    auto table = glob_table[table_name];
+    auto ptr = table->lookup(&key);
+
+    entry *e = container_of(entry,key,ptr);
+    if(e->ti != TYPE_INFO::ZSET)
+    {
+        dispatch_respond(cd, NOT_A_ZSET);
+        return;
+    }
+    auto &zset = e->zv;
+    auto exist = zset.zlookup(name);
     if(!exist)
     {
         dispatch_respond(cd, ZLOOKUP_NIL);
         return;
     }
-    auto removed = zset->zdel(exist);
+    auto removed = zset.zdel(exist);
     if(!removed)
-    {
-        dispatch_respond(cd, ERR_MISC);
-        return;
-    }
+    dispatch_respond(cd, ERR_MISC);
     else
     {
         dispatch_respond(cd, ZREM);
@@ -362,20 +468,39 @@ inline void respond_zset_zrem(client_data *const cd, std::string const &zset_nam
     }
 }
 
-inline void respond_zset_zquery(client_data *const cd, std::string const &zset_name, std::string const &score, std::string const &name, std::string const &offset, std::string const &limit)
+inline void respond_zset_zquery
+(
+    client_data *const cd, 
+    std::string const &table_name,
+    std::string const &key, 
+    std::string const &score, 
+    std::string const &name, 
+    std::string const &offset, 
+    std::string const &limit
+)
 {
-    if(!is_zset_exist(zset_name))
+    if(!is_table_exist(table_name))
     {
-        dispatch_respond(cd, ZSET_NOT_EXIST);
+        dispatch_respond(cd, TABLE_NOT_EXIST);
         return;
     }
 
     int off = std::stoi(offset);
     int lim = std::stoi(limit);
     double scr = std::stod(score);
-    auto zset = glob_zset_table[zset_name];
+
+    auto table = glob_table[table_name];
+    auto ptr = table->lookup(&key);
+
+    entry *e = container_of(entry,key,ptr);
+    if(e->ti != TYPE_INFO::ZSET)
+    {
+        dispatch_respond(cd, NOT_A_ZSET);
+        return;
+    }
+    auto &zset = e->zv;
     znode prox{.score=scr, .name=name};
-    auto result = zset->zquery(&prox,off,lim);
+    auto result = zset.zquery(&prox,off,lim);
 
     if(result.empty())
     {
@@ -392,40 +517,58 @@ inline void respond_zset_zquery(client_data *const cd, std::string const &zset_n
     dispatch_respond(cd, resp);
 }
 
-inline void respond_zset_zrank(client_data *const cd, std::string const &zset_name, std::string const &name)
+inline void respond_zset_zrank(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &name)
 {
-    if(!is_zset_exist(zset_name))
+    if(!is_table_exist(table_name))
     {
-        dispatch_respond(cd, ZSET_NOT_EXIST);
+        dispatch_respond(cd, TABLE_NOT_EXIST);
         return;
     }
 
-    auto zset = glob_zset_table[zset_name];
-    auto found = zset->zlookup(name);
+    auto table = glob_table[table_name];
+    auto ptr = table->lookup(&key);
+
+    entry *e = container_of(entry,key,ptr);
+    if(e->ti != TYPE_INFO::ZSET)
+    {
+        dispatch_respond(cd, NOT_A_ZSET);
+        return;
+    }
+    auto &zset = e->zv;
+    auto found = zset.zlookup(name);
     if(!found)
     {
         dispatch_respond(cd, ZLOOKUP_NIL);
         return;
     }
 
-    int rank = zset->zrank(found);
+    int rank = zset.zrank(found);
     if(rank == -1)
     dispatch_respond(cd, ERR_MISC);
     else
     dispatch_respond(cd, std::to_string(rank));
 }
 
-inline void respond_zset_zselect(client_data *const cd, std::string const &zset_name, std::string const &rank)
+inline void respond_zset_zselect(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &rank)
 {
-    if(!is_zset_exist(zset_name))
+    if(!is_table_exist(table_name))
     {
-        dispatch_respond(cd, ZSET_NOT_EXIST);
+        dispatch_respond(cd, TABLE_NOT_EXIST);
         return;
     }
 
-    auto zset = glob_zset_table[zset_name];
+    auto table = glob_table[table_name];
+    auto ptr = table->lookup(&key);
+
+    entry *e = container_of(entry,key,ptr);
+    if(e->ti != TYPE_INFO::ZSET)
+    {
+        dispatch_respond(cd, NOT_A_ZSET);
+        return;
+    }
+    auto &zset = e->zv;
     int rnk = std::stoi(rank);
-    auto found = zset->zselect(rnk);
+    auto found = zset.zselect(rnk);
 
     if(!found)
     {
@@ -462,15 +605,48 @@ void process_remaining_reqs(client_data *const cd)
         j+=strlen;
     }
     
+    std::vector<std::string> v;
+    v.reserve(7);
     for(auto const &req: reqs)
     {
-        std::vector<std::string> v;
-        v.reserve(6);
         std::stringstream ss(req);
-        v.push_back({});
-        while(ss >> v.back()) v.push_back({});
+
+        int argc = -1;
+        std::string stmp;
+        while((argc < 7) && (ss >> stmp))
+        {
+            v.push_back({});
+            stmp.swap(v.back());
+            ++argc;
+        }
 
         auto comm = get_command(std::stoul(v[0]));
+
+        switch(comm)
+        {
+            case COMMAND::CREATE:
+            if(argc < 1) goto ARG_COUNT_ERR; break;
+
+            case COMMAND::READ:
+            case COMMAND::DELETE: 
+            case COMMAND::TO_ZSET:
+            if(argc < 2) goto ARG_COUNT_ERR; break;
+
+            case COMMAND::UPSERT:
+            case COMMAND::ZLOOKUP:
+            case COMMAND::ZREM:
+            case COMMAND::ZRANK:
+            case COMMAND::ZSELECT: 
+            if(argc < 3) goto ARG_COUNT_ERR; break;
+
+            case COMMAND::ZADD:
+            if(argc < 4) goto ARG_COUNT_ERR; break;
+
+            case COMMAND::ZQUERY:
+            if(argc < 6) goto ARG_COUNT_ERR; break;
+    
+            default: dispatch_respond(cd, REQ_UNKNOWN); goto DONE; break;
+        }
 
         switch(comm)
         {
@@ -478,19 +654,27 @@ void process_remaining_reqs(client_data *const cd)
             case COMMAND::READ: respond_read(cd, v[1], v[2]); break;
             case COMMAND::UPSERT: respond_upsert(cd, v[1], v[2], v[3]); break;
             case COMMAND::DELETE: respond_delete(cd, v[1], v[2]); break;
-            case COMMAND::UNKNOWN: dispatch_respond(cd, REQ_UNKNOWN); break;
             
-            case COMMAND::CREATE_ZSET: respond_zset_create(cd, v[1]); break;
-            case COMMAND::ZADD: respond_zset_zadd(cd, v[1], v[2], v[3]); break;
-            case COMMAND::ZLOOKUP: respond_zset_zlookup(cd, v[1], v[2]); break;
-            case COMMAND::ZREM: respond_zset_zrem(cd, v[1], v[2]); break;
-            case COMMAND::ZQUERY: respond_zset_zquery(cd, v[1], v[2], v[3], v[4], v[5]); break;
-            case COMMAND::ZRANK: respond_zset_zrank(cd, v[1], v[2]); break;
-            case COMMAND::ZSELECT: respond_zset_zselect(cd, v[1], v[2]); break;
+            case COMMAND::TO_ZSET: respond_to_zset(cd, v[1], v[2]); break;
+            case COMMAND::ZADD: respond_zset_zadd(cd, v[1], v[2], v[3], v[4]); break;
+            case COMMAND::ZLOOKUP: respond_zset_zlookup(cd, v[1], v[2], v[3]); break;
+            case COMMAND::ZREM: respond_zset_zrem(cd, v[1], v[2], v[3]); break;
+            case COMMAND::ZQUERY: respond_zset_zquery(cd, v[1], v[2], v[3], v[4], v[5], v[6]); break;
+            case COMMAND::ZRANK: respond_zset_zrank(cd, v[1], v[2], v[3]); break;
+            case COMMAND::ZSELECT: respond_zset_zselect(cd, v[1], v[2], v[3]); break;
+
             default: std::unreachable(); break;
         }
 
+        if(false)
+        {
+            ARG_COUNT_ERR:
+            dispatch_respond(cd, ARG_COUNT_ERROR);
+        }
+
+        DONE:
         cd->nprocessed += 1;
+        v.clear();
     }
 
     cd->want_write = true;

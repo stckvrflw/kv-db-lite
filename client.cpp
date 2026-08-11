@@ -93,6 +93,8 @@ int main(int argc, char *argv[])
         die("connect() failure");
     }
 
+    // sleep(2); // test for server timeout
+
     std::vector<std::string> const prompts =
     {
         "99 NEWTABLE",
@@ -116,20 +118,21 @@ int main(int argc, char *argv[])
 
     std::vector<std::string> const prompt_zset = 
     {
-        "4 NEWZSET",
-        "5 NEWZSET 0.1 bart",
-        "5 NEWZSET 0.2 lisa",
-        "5 NEWZSET 0.3 homer",
-        "5 NNEWZSETT 0.3 homer",
-        "6 NEWZSET lisa",
-        "7 NEWZSET lisa",
-        "6 NEWZSET lisa",
-        "8 NEWZSET 0.1 bart 0 2",
-        "9 NEWZSET homer",
-        "10 NEWZSET 1",
-        "8 NEWZSET 0.4 apu 0 5",
-        "10 NEWZSET -1",
-        "10 NEWZSET 3"
+        "4 NEWTABLE",
+        "4 NEWTABLE 69",
+        "5 NEWTABLE 69 0.1 bart",
+        "5 NEWTABLE 69 0.2 lisa",
+        "5 NEWTABLE 69 0.3 homer",
+        "5 NNEWTABLET 69 0.3 homer",
+        "6 NEWTABLE 69 lisa",
+        "7 NEWTABLE 69 lisa",
+        "6 NEWTABLE 69 lisa",
+        "8 NEWTABLE 69 0.1 bart 0 2",
+        "9 NEWTABLE 69 homer",
+        "10 NEWTABLE 69 1",
+        "8 NEWTABLE 69 0.4 apu 0 5",
+        "10 NEWTABLE 69 -1",
+        "10 NEWTABLE 69 3"
     };
 
     query_pipelined(fd, prompt_zset);
