@@ -45,7 +45,7 @@ class timer
     };
 
     priority_queue<my_timestamp*,ts_counter_comp,propagate_idx,ts_counter> pq;
-    hopscotch_map<my_timestamp,hash{},8,true> hm;
+    hopscotch_map<my_timestamp,hash> hm;
 
     public:
     timer(): hm(1) {}

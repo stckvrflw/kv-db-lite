@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include "common.hpp"
 #include "hash_table.hpp"
 #include "rbtree.hpp"
@@ -40,20 +42,39 @@ struct zcomp
     }
 };
 
-template<class HashKey = std::string, auto treecomp = zcomp{}>
+template<class HashKey, class TreeComp = zcomp>
 class zset
 {
-    public:
-    using TreeComp = decltype(treecomp);
+    template<class,class>
+    friend class zset;
 
     private:
     rbtree<TreeComp> tree;
     hopscotch_map<HashKey> map;
 
     public:
-    zset() noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(treecomp), map(1ull) {};
+    zset() noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(TreeComp{}), map(1ull) {};
     zset(TreeComp comp) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(1ull) {};
     zset(TreeComp comp, std::size_t table_size) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(table_size) {}
+    zset(zset const &other) = delete;
+    zset& operator=(zset const &other) = delete;
+    ~zset()
+    {
+        for(auto &bucket: map.v__)
+        {
+            if(bucket.key)
+            delete container_of(znode,name,bucket.key);
+        }
+        tree.root = nullptr;
+    }
+
+    template<class OtherHashKey, class OtherTreeComp>
+    inline void swap(zset<OtherHashKey,OtherTreeComp> &other) noexcept
+    {
+        using std::swap;
+        swap(tree, other.tree);
+        swap(map, other.map);
+    }
 
     znode *zlookup(std::string const &name) const noexcept(noexcept(map.lookup(std::declval<HashKey*>())))
     {
@@ -112,7 +133,7 @@ class zset
     znode *zoffset1(znode *zprox, int offset = 0) 
     const noexcept(
         noexcept(tree.offset_traverse(std::declval<rbnode*>(),std::declval<int>())) && 
-        std::is_nothrow_invocable_r_v<int,decltype(treecomp),rbnode*,rbnode*>
+        std::is_nothrow_invocable_r_v<int,TreeComp,rbnode*,rbnode*>
     )
     {
         if(!zprox) return nullptr;
@@ -122,7 +143,7 @@ class zset
 
         while(curr)
         {
-            int comp = treecomp(curr,&zprox->rbn);
+            int comp = tree.comp(curr,&zprox->rbn);
             switch(comp)
             {
                 case -1: curr = curr->r; break;
@@ -180,4 +201,13 @@ class zset
 
         return container_of(znode,rbn,selected);
     }
+
+    std::size_t size() const noexcept
+    {return map.size();}
 };
+
+template<class U, class V, class u, class v>
+inline void swap(zset<U,V> &a, zset<u,v> &b) noexcept
+{
+    a.swap(b);
+}

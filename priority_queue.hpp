@@ -261,4 +261,6 @@ class priority_queue<T*,comp, propagate_idx, Container>
     public:
     priority_queue() = default;
     priority_queue(std::size_t initial_size) noexcept(std::is_nothrow_constructible_v<parent,std::size_t>): parent(initial_size) {}
+    priority_queue(priority_queue const &other) = delete;
+    priority_queue &operator=(priority_queue const &other) = delete;
 };

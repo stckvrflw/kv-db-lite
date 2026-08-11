@@ -1,6 +1,7 @@
 #pragma once
 
 #include <utility>
+#include <functional>
 #include "common.hpp"
 
 enum class RBCOLOR: char
@@ -35,11 +36,17 @@ concept Comparator = std::is_invocable_r_v<int, T, rbnode*, rbnode*>;
 template<Comparator Comp>
 class rbtree
 {
+    template<class U, class V>
+    friend class zset;
+
+    template<Comparator>
+    friend class rbtree;
+
     public:
     rbnode *root;
     private:
     std::size_t size__;
-    Comp comp;
+    std::function<int(rbnode*,rbnode*)> comp;
 
     using is_comp_nonthrowing = std::is_nothrow_invocable_r<int,Comp,rbnode*,rbnode*>;
 
@@ -225,8 +232,19 @@ class rbtree
     }
 
     public:
-    rbtree() = delete;
+    rbtree() noexcept: root(nullptr), size__(0), comp(Comp{}) {};
     rbtree(Comp comp) noexcept: root(nullptr), size__(0), comp(comp) {}
+    rbtree(rbtree const &other) = delete;
+    rbtree& operator=(rbtree const &other) = delete;
+
+    template<class OtherComp>
+    void swap(rbtree<OtherComp> &other) noexcept
+    {
+        using std::swap;
+        swap(root, other.root);
+        swap(size__, other.size__);
+        swap(comp, other.comp);
+    }
 
     std::size_t size() const noexcept {return size__;}
 
@@ -457,3 +475,9 @@ class rbtree
         return rank;
     }
 };
+
+template<class comp, class othercomp>
+inline void swap(rbtree<comp> &a, rbtree<othercomp> &b) noexcept
+{
+    a.swap(b);
+}
