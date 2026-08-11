@@ -151,8 +151,8 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
 
             if constexpr(std::is_pointer_v<T> && propagate_idx && !std::is_same_v<Container,void>)
             {
-            field_assign<T,Container>(v[p], i);
-            field_assign<T,Container>(v[i], p);
+            field_assign(v[p], i);
+            field_assign(v[i], p);
             }
 
             i = p;
@@ -178,8 +178,8 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
 
                 if constexpr(std::is_pointer_v<T> && propagate_idx && !std::is_same_v<Container,void>) 
                 {
-                field_assign<T,Container>(v[tmp], i);
-                field_assign<T,Container>(v[i], tmp);
+                field_assign(v[tmp], i);
+                field_assign(v[i], tmp);
                 }
 
                 i = tmp;
@@ -203,7 +203,7 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
         v.push_back(t);
 
         if constexpr(std::is_pointer_v<T> && propagate_idx && !std::is_same_v<Container,void>)
-        field_assign<T,Container>(t, v.size()-1);
+        field_assign(t, v.size()-1);
 
         return propagate_up(v.size()-1);
     }
