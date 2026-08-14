@@ -2,7 +2,6 @@
 
 #include <chrono>
 #include <utility>
-#include <functional>
 
 #include "common.hpp"
 #include "priority_queue.hpp"
@@ -10,86 +9,199 @@
 
 using my_timestamp = decltype(std::chrono::steady_clock::now());
 
+struct my_timestamp_comp
+{
+    inline constexpr bool operator()(my_timestamp const *const a, my_timestamp const *const b) const
+    {
+        return *a > *b;
+    }
+};
+
+struct my_timestamp_hash
+{
+    inline constexpr std::size_t operator()(my_timestamp ts) const noexcept
+    {
+        std::size_t tmp = std::chrono::duration_cast<std::chrono::milliseconds>(ts.time_since_epoch()).count();
+        return std::hash<std::size_t>{}(tmp);
+    }
+};
+
+struct Entry_ttl_counter;
+
+struct timer_node_t
+{
+    timer_node_t *prev = nullptr;
+    timer_node_t *next = nullptr;
+    Entry_ttl_counter *container = nullptr;
+};
+
+struct Entry_ttl_counter
+{
+    static constexpr bool propagate_idx = true;
+    my_timestamp ts;
+    int counter;
+    int pq_idx;
+    timer_node_t *head; // any nodes still attached here means those nodes are expired, primed for deletion.
+
+    Entry_ttl_counter() noexcept: ts(my_timestamp{}), counter(1), pq_idx(-1), head(nullptr) {}
+    Entry_ttl_counter(my_timestamp ts) noexcept: ts(ts), counter(1), pq_idx(-1), head(nullptr) {}
+
+    void push_front(timer_node_t *tn) noexcept
+    {
+        if(!head)
+        {
+            head = tn;
+        }
+        else [[likely]]
+        {
+            tn->next = head->next;
+            head = tn;
+        }
+        tn->container = this;
+        ++counter;
+    }
+
+    // tn is assumed already part of linked list
+    void pop(timer_node_t *tn) noexcept
+    {
+        if(tn == head) [[unlikely]]
+        {
+            head = tn->next;
+            if(head)
+            head->prev = nullptr;
+        }
+        else
+        {
+            if(tn->next) tn->next->prev = tn->prev;
+            tn->prev->next = tn->next;
+        }
+        tn->next = tn->prev = nullptr;
+        tn->container = nullptr;
+        --counter;
+    }
+};
+
+struct default_my_timestamp_counter
+{
+    static constexpr bool propagate_idx = false;
+    my_timestamp ts;
+    int counter;
+
+    default_my_timestamp_counter() noexcept(std::is_nothrow_constructible_v<my_timestamp>): ts(my_timestamp{}), counter(1) {}
+    default_my_timestamp_counter(my_timestamp ts) noexcept: ts(ts), counter(1) {}
+};
+
+template<class T = void>
 class timer
 {
     private:
-    static constexpr bool propagate_idx = false;
-    public:
-    struct ts_counter
-    {
-        my_timestamp ts;
-        int counter;
-        int pq_idx;
-
-        ts_counter(): ts(my_timestamp{}), counter(0), pq_idx(-1) {}
-        ts_counter(my_timestamp ts): ts(ts), counter(0), pq_idx(-1) {}
-    };
-    struct ts_counter_comp
-    {
-        inline constexpr bool operator()(my_timestamp const *const a, my_timestamp const *const b) const 
-        //noexcept(std::declval<my_timestamp>() > std::declval<my_timestamp>()) 
-        // can't use my_timestamp in declval - investigate later
-        {
-            // return get_field(ts_counter,ts,a,ts) > get_field(ts_counter,ts,a,ts);
-            return *a > *b;
-        }
-    };
-
-    struct hash
-    {
-        inline constexpr std::size_t operator()(my_timestamp ts) const noexcept
-        {
-            std::size_t tmp = std::chrono::duration_cast<std::chrono::milliseconds>(ts.time_since_epoch()).count();
-            return std::hash<std::size_t>{}(tmp);
-        }
-    };
-
-    priority_queue<my_timestamp*,ts_counter_comp,propagate_idx,ts_counter> pq;
-    hopscotch_map<my_timestamp,hash> hm;
+    using Container = std::conditional_t<std::is_void_v<T>, default_my_timestamp_counter, T>;
+    priority_queue<my_timestamp*,my_timestamp_comp,Container::propagate_idx,Container> pq;
+    hopscotch_map<my_timestamp,my_timestamp_hash> hm;
 
     public:
-    timer(): hm(1) {}
+    timer() noexcept(
+        std::is_nothrow_constructible_v<decltype(hm),std::size_t> &&
+        std::is_nothrow_constructible_v<decltype(pq)>
+    ): hm(1) {}
 
     void register_epoch(my_timestamp const &ts) noexcept(noexcept(pq.push(std::declval<my_timestamp*>())))
     {
         auto found = hm.lookup(&ts);
         if(!found)
         {
-            auto newts = new ts_counter(ts);
+            auto newts = new Container(ts);
             found = hm.insert(&newts->ts);
             auto inserted_idx = pq.push(&newts->ts);
-            if constexpr(propagate_idx)
+            if constexpr(Container::propagate_idx)
             assert(inserted_idx == newts->pq_idx);
         }
         else
         {
-            ++get_field(ts_counter,ts,found,counter);
+            ++get_field(Container,ts,found,counter);
         }
+    }
+
+    Container *register_epoch(my_timestamp const &ts, timer_node_t *tn) noexcept(noexcept(pq.push(std::declval<my_timestamp*>())))
+    {
+        auto found = hm.lookup(&ts);
+        Container *c = nullptr;
+        if(!found)
+        {
+            c = new Container(ts);
+            found = hm.insert(&c->ts);
+            auto inserted_idx = pq.push(&c->ts);
+            if constexpr(Container::propagate_idx)
+            assert(inserted_idx == c->pq_idx);
+        }
+        else
+        {
+            c = container_of(Container,ts,found);
+            ++c->counter;
+        }
+        c->push_front(tn);
+        return container_of(Container,ts,found);
     }
 
     my_timestamp next_deadline() noexcept
     {
-        return get_field(ts_counter,ts,pq.peek(),ts);
+        return get_field(Container,ts,pq.peek(),ts);
     }
 
     void advance() noexcept(noexcept(pq.pop()))
     {
         auto tmp = pq.peek(); pq.pop();
         auto deleted = hm.remove(tmp);
+        assert(tmp == deleted);
+        assert(pq.size() == hm.size());
+        delete container_of(Container,ts,tmp);
     }
 
-    void remove(my_timestamp const &ts)
+    timer_node_t *advance(bool t) noexcept(noexcept(pq.pop()))
+    {
+        auto tmp = pq.peek(); pq.pop();
+        auto deleted = hm.remove(tmp);
+        assert(tmp == deleted);
+        assert(pq.size() == hm.size());
+        Container *c = container_of(Container,ts,deleted);
+        timer_node_t *head = c->head;
+        delete c;
+
+        return head;
+    }
+
+    void remove(my_timestamp const &ts) noexcept(noexcept(pq.remove_at(std::declval<std::size_t>())))
     {
         auto found = hm.lookup(&ts);
         if(!found) return;
 
-        if(--get_field(ts_counter,ts,found,counter) == 0)
+        if(--get_field(Container,ts,found,counter) <= 0)
         {
             auto deleted = hm.remove(&ts);
-            pq.remove_at(get_field(ts_counter,ts,deleted,pq_idx));
+            pq.remove_at(get_field(Container,ts,deleted,pq_idx));
+        }
+    }
+
+    void remove(timer_node_t *tn) noexcept(
+        noexcept(pq.remove_at(std::declval<std::size_t>())) &&
+        noexcept(std::declval<Container*>()->pop(std::declval<timer_node_t*>()))
+    )
+    {
+        Container *c = tn->container;
+        c->pop(tn);
+
+        if(c->counter <= 0)
+        {
+            auto deleted = hm.remove(&c->ts);
+            pq.remove_at(c->pq_idx);
+            delete c;
         }
     }
 
     std::size_t size() const noexcept {return pq.size();}
-    bool empty() const noexcept {return pq.empty();}
+    bool empty() const noexcept 
+    {
+        if(pq.empty() ^ hm.empty()) assert(false);
+        return pq.empty();
+    }
 };

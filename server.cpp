@@ -119,8 +119,12 @@ enum class TYPE_INFO: int
     ZSET
 };
 
+my_timestamp global_now; 
+timer<Entry_ttl_counter> entry_expiration_watchdog{};
+
+#define DEFAULT_ENTRY_DUR 3600s
 template<class K>
-struct Entry
+struct alignas(cache_line_size) Entry
 {
     K key;
     union
@@ -128,12 +132,33 @@ struct Entry
         std::string sv;
         zset<std::string> zv;
     };
+    timer_node_t timer_node;
     TYPE_INFO ti;
 
-    Entry() = default;
-    Entry(K &&key, TYPE_INFO ti): key(std::move(key)), ti(ti){}
-    Entry(K &&key, std::string &&value): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING){}
-    Entry(K &&key, zset<std::string> &&value): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET){}
+    Entry() = delete;
+    Entry(K &&key, TYPE_INFO ti): key(std::move(key)), ti(ti)
+    {
+        using namespace std::literals::chrono_literals;
+        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
+    }
+    Entry(K &&key, std::string &&value): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING)
+    {
+        using namespace std::literals::chrono_literals;
+        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
+    }
+    Entry(K &&key, zset<std::string> &&value): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET)
+    {
+        using namespace std::literals::chrono_literals;
+        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
+    }
+
+    void renew_expiration()
+    {
+        entry_expiration_watchdog.remove(&timer_node);
+
+        using namespace std::literals::chrono_literals;
+        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
+    }
 
     ~Entry()
     {
@@ -151,6 +176,8 @@ struct Entry
             std::unreachable();
             break;
         }
+
+        entry_expiration_watchdog.remove(&timer_node);
     }
 };
 
@@ -260,6 +287,7 @@ inline void respond_read(client_data *const cd, std::string const &table_name, s
         std::unreachable();
         break;
     }
+    e->renew_expiration();
 }
 
 inline void respond_upsert(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &value)
@@ -291,6 +319,7 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
             std::unreachable();
             break;
         }
+        e->renew_expiration();
     }
     else
     {
@@ -350,6 +379,7 @@ inline void respond_to_zset(client_data *const cd, std::string const &table_name
         e->sv.~basic_string();
         new(&e->zv) zset<std::string>();
         e->ti = TYPE_INFO::ZSET;
+        e->renew_expiration();
     }
 
     if(found)
@@ -375,6 +405,8 @@ inline void respond_zset_zadd(client_data *const cd, std::string const &table_na
         dispatch_respond(cd, NOT_A_ZSET);
         return;
     }
+    e->renew_expiration();
+
     double scr = std::stod(score);
     znode *zn = new znode{.score=scr, .name=std::move(name)};
     auto inserted = e->zv.zadd(zn);
@@ -405,6 +437,8 @@ inline void respond_zset_zlookup(client_data *const cd, std::string const &table
         dispatch_respond(cd, NOT_A_ZSET);
         return;
     }
+    e->renew_expiration();
+    
     auto found = e->zv.zlookup(name);
     if(!found)
     dispatch_respond(cd, ZLOOKUP_NIL);
@@ -432,6 +466,8 @@ inline void respond_zset_zrem(client_data *const cd, std::string const &table_na
         dispatch_respond(cd, NOT_A_ZSET);
         return;
     }
+    e->renew_expiration();
+
     auto &zset = e->zv;
     auto exist = zset.zlookup(name);
     if(!exist)
@@ -479,6 +515,8 @@ inline void respond_zset_zquery
         dispatch_respond(cd, NOT_A_ZSET);
         return;
     }
+    e->renew_expiration();
+    
     auto &zset = e->zv;
     znode prox{.score=scr, .name=std::move(name)};
     auto result = zset.zquery(&prox,off,lim);
@@ -515,6 +553,8 @@ inline void respond_zset_zrank(client_data *const cd, std::string const &table_n
         dispatch_respond(cd, NOT_A_ZSET);
         return;
     }
+    e->renew_expiration();
+
     auto &zset = e->zv;
     auto found = zset.zlookup(name);
     if(!found)
@@ -547,6 +587,8 @@ inline void respond_zset_zselect(client_data *const cd, std::string const &table
         dispatch_respond(cd, NOT_A_ZSET);
         return;
     }
+    e->renew_expiration();
+
     auto &zset = e->zv;
     int rnk = std::stoi(rank);
     auto found = zset.zselect(rnk);
@@ -718,15 +760,39 @@ int main()
             .count();
         };
 
-        auto now = std::chrono::steady_clock::now();
+        auto purge_entries = [](timer_node_t *tn) __attribute__((always_inline))
+        {
+            while(tn)
+            {
+                auto next = tn->next;
+                entry *e = container_of(entry,timer_node,tn);
+                auto table = glob_table["NEWTABLE"];
+                table->remove(&e->key);
+                delete e;
+                tn = next;
+            }
+        };
+
+        global_now = std::chrono::steady_clock::now();
         int epolltimeout = -1;
+        my_timestamp next_deadline {};
         if(!timekeeper.empty())
         {
-            epolltimeout = get_duration(now, timekeeper.next_deadline());
-            timekeeper.advance();
+            next_deadline = timekeeper.next_deadline();
+            epolltimeout = std::max(get_duration(global_now, next_deadline), epolltimeout);
         }
+
+        // Blocking
         int neventsready = epoll_wait(epollfd, evs.data(), MAX_EVENTS, epolltimeout);
-        now = std::chrono::steady_clock::now();
+        // Blocking
+
+        global_now = std::chrono::steady_clock::now();
+        if(next_deadline != my_timestamp{} && global_now >= next_deadline) timekeeper.advance();
+        while(!entry_expiration_watchdog.empty() && global_now >= entry_expiration_watchdog.next_deadline()) 
+        {
+            auto delete_list = entry_expiration_watchdog.advance(true);
+            purge_entries(delete_list);
+        }
 
         for(int i = 0; i < neventsready; ++i)
         {
@@ -785,7 +851,7 @@ int main()
                 int clientfd = efd;
                 client_data *cd = container_of(client_data,fd,um.lookup(&clientfd));
 
-                if(cd->expired < now)
+                if(cd->expired < global_now)
                 {
                     respond_connection_expired(cd);
                     respond_to_client(cd);

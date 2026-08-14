@@ -45,6 +45,7 @@ enum class COMMAND
     UNKNOWN
 };
 
+constexpr std::size_t cache_line_size = std::hardware_constructive_interference_size;
 
 static void die(std::string_view msg)
 {
