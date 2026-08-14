@@ -276,6 +276,9 @@ class hopscotch_map
     std::size_t size() const noexcept
     {return size__;}
 
+    bool empty() const noexcept
+    {return size__ == 0;}
+
     double current_load() const noexcept
     {return static_cast<double>(size__) / v__.size();}
 
