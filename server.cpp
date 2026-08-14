@@ -107,12 +107,6 @@ std::string print_addr(struct sockaddr_in const &addr)
     return ss.str();
 }
 
-void handle_SIGINT(int signal)
-{
-    std::cout << "\nReceived SIGINT. Exiting with return value: " << signal << "\n";
-    std::exit(signal);
-}
-
 enum class TYPE_INFO: int
 {
     STRING,
@@ -134,19 +128,20 @@ struct alignas(cache_line_size) Entry
     };
     timer_node_t timer_node;
     TYPE_INFO ti;
+    char table_no;
 
     Entry() = delete;
-    Entry(K &&key, TYPE_INFO ti): key(std::move(key)), ti(ti)
+    Entry(K &&key, TYPE_INFO ti, char table_no): key(std::move(key)), ti(ti), table_no(table_no)
     {
         using namespace std::literals::chrono_literals;
         entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
     }
-    Entry(K &&key, std::string &&value): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING)
+    Entry(K &&key, std::string &&value, char table_no): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING), table_no(table_no)
     {
         using namespace std::literals::chrono_literals;
         entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
     }
-    Entry(K &&key, zset<std::string> &&value): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET)
+    Entry(K &&key, zset<std::string> &&value, char table_no): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET), table_no(table_no)
     {
         using namespace std::literals::chrono_literals;
         entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
@@ -183,7 +178,7 @@ struct alignas(cache_line_size) Entry
 
 using entry = Entry<std::string>;
 
-std::unordered_map<std::string, hopscotch_map<std::string>*> glob_table;
+std::unordered_map<int, hopscotch_map<std::string>*> glob_table;
 
 COMMAND get_command(unsigned data)
 {
@@ -237,33 +232,19 @@ inline void dispatch_respond(client_data *cd, std::string_view resp)
     cd->outoffset += HEADER_SIZ + resp.length();
 }
 
-inline bool is_table_exist(std::string const &tablename)
+inline bool is_table_exist(int table_no)
 {
-    return glob_table.contains(tablename);
+    return glob_table.contains(table_no);
 }
 
-inline void respond_create_table(client_data *const cd, std::string const &table_name)
+inline void respond_create_table(client_data *const cd, int table_no)
 {
-    if(is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_EXIST);
-        return;
-    }
-
-    auto hm = new hopscotch_map<decltype(entry::key)>(1);
-    glob_table[table_name] = hm;
-    dispatch_respond(cd, TABLE_CREATED);
+    dispatch_respond(cd, "DISABLED");
 }
 
-inline void respond_read(client_data *const cd, std::string const &table_name, std::string const &key)
+inline void respond_read(client_data *const cd, int table_no, std::string const &key)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto found = table->lookup(&key);
     if(!found)
     {
@@ -290,15 +271,9 @@ inline void respond_read(client_data *const cd, std::string const &table_name, s
     e->renew_expiration();
 }
 
-inline void respond_upsert(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &value)
+inline void respond_upsert(client_data *const cd, int table_no, std::string const &key, std::string const &value)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto found = table->lookup(&key);
     if(found) 
     {
@@ -323,7 +298,7 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
     }
     else
     {
-        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), std::move(*const_cast<std::string*>(&value)));
+        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), std::move(*const_cast<std::string*>(&value)), table_no);
         found = table->insert(&newentry->key);
     }
 
@@ -333,15 +308,9 @@ inline void respond_upsert(client_data *const cd, std::string const &table_name,
     dispatch_respond(cd, ERR_MISC);
 }
 
-inline void respond_delete(client_data *const cd, std::string const &table_name, std::string const &key)
+inline void respond_delete(client_data *const cd, int table_no, std::string const &key)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto &table = glob_table[table_name];
+    auto &table = glob_table[table_no];
     auto deleted = table->remove(&key);
     if(deleted)
     {
@@ -352,19 +321,13 @@ inline void respond_delete(client_data *const cd, std::string const &table_name,
     dispatch_respond(cd, KEY_NOT_EXIST);
 }
 
-inline void respond_to_zset(client_data *const cd, std::string const &table_name, std::string const &key)
+inline void respond_to_zset(client_data *const cd, int table_no, std::string const &key)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto found = table->lookup(&key);
     if(!found)
     {
-        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET);
+        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET, table_no);
         new(&newentry->zv) zset<std::string>();
         found = table->insert(&newentry->key);
     }
@@ -388,15 +351,9 @@ inline void respond_to_zset(client_data *const cd, std::string const &table_name
     dispatch_respond(cd, ERR_MISC);
 }
 
-inline void respond_zset_zadd(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &score, std::string const &name)
+inline void respond_zset_zadd(client_data *const cd, int table_no, std::string const &key, std::string const &score, std::string const &name)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto found = table->lookup(&key);
     
     entry *e = container_of(entry,key,found);
@@ -420,15 +377,9 @@ inline void respond_zset_zadd(client_data *const cd, std::string const &table_na
     dispatch_respond(cd, ZADD);
 }
 
-inline void respond_zset_zlookup(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &name)
+inline void respond_zset_zlookup(client_data *const cd, int table_no, std::string const &key, std::string const &name)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto ptr = table->lookup(&key);
 
     entry *e = container_of(entry,key,ptr);
@@ -449,15 +400,9 @@ inline void respond_zset_zlookup(client_data *const cd, std::string const &table
     }
 }
 
-inline void respond_zset_zrem(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &name)
+inline void respond_zset_zrem(client_data *const cd, int table_no, std::string const &key, std::string const &name)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto ptr = table->lookup(&key);
 
     entry *e = container_of(entry,key,ptr);
@@ -488,7 +433,7 @@ inline void respond_zset_zrem(client_data *const cd, std::string const &table_na
 inline void respond_zset_zquery
 (
     client_data *const cd, 
-    std::string const &table_name,
+    int table_no,
     std::string const &key, 
     std::string const &score, 
     std::string const &name, 
@@ -496,17 +441,11 @@ inline void respond_zset_zquery
     std::string const &limit
 )
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
     int off = std::stoi(offset);
     int lim = std::stoi(limit);
     double scr = std::stod(score);
 
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto ptr = table->lookup(&key);
 
     entry *e = container_of(entry,key,ptr);
@@ -536,15 +475,9 @@ inline void respond_zset_zquery
     dispatch_respond(cd, resp);
 }
 
-inline void respond_zset_zrank(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &name)
+inline void respond_zset_zrank(client_data *const cd, int table_no, std::string const &key, std::string const &name)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto ptr = table->lookup(&key);
 
     entry *e = container_of(entry,key,ptr);
@@ -570,15 +503,9 @@ inline void respond_zset_zrank(client_data *const cd, std::string const &table_n
     dispatch_respond(cd, std::to_string(rank));
 }
 
-inline void respond_zset_zselect(client_data *const cd, std::string const &table_name, std::string const &key, std::string const &rank)
+inline void respond_zset_zselect(client_data *const cd, int table_no, std::string const &key, std::string const &rank)
 {
-    if(!is_table_exist(table_name))
-    {
-        dispatch_respond(cd, TABLE_NOT_EXIST);
-        return;
-    }
-
-    auto table = glob_table[table_name];
+    auto table = glob_table[table_no];
     auto ptr = table->lookup(&key);
 
     entry *e = container_of(entry,key,ptr);
@@ -644,6 +571,13 @@ void process_remaining_reqs(client_data *const cd)
         }
 
         auto comm = get_command(std::stoul(v[0]));
+        int table_no = std::stoi(v[1]);
+
+        if(!is_table_exist(table_no)) [[unlikely]]
+        {
+            dispatch_respond(cd, TABLE_NOT_EXIST);
+            goto DONE;
+        }
 
         switch(comm)
         {
@@ -673,18 +607,18 @@ void process_remaining_reqs(client_data *const cd)
 
         switch(comm)
         {
-            case COMMAND::CREATE: respond_create_table(cd, v[1]); break;
-            case COMMAND::READ: respond_read(cd, v[1], v[2]); break;
-            case COMMAND::UPSERT: respond_upsert(cd, v[1], v[2], v[3]); break;
-            case COMMAND::DELETE: respond_delete(cd, v[1], v[2]); break;
+            case COMMAND::CREATE: respond_create_table(cd, table_no); break;
+            case COMMAND::READ: respond_read(cd, table_no, v[2]); break;
+            case COMMAND::UPSERT: respond_upsert(cd, table_no, v[2], v[3]); break;
+            case COMMAND::DELETE: respond_delete(cd, table_no, v[2]); break;
             
-            case COMMAND::TO_ZSET: respond_to_zset(cd, v[1], v[2]); break;
-            case COMMAND::ZADD: respond_zset_zadd(cd, v[1], v[2], v[3], v[4]); break;
-            case COMMAND::ZLOOKUP: respond_zset_zlookup(cd, v[1], v[2], v[3]); break;
-            case COMMAND::ZREM: respond_zset_zrem(cd, v[1], v[2], v[3]); break;
-            case COMMAND::ZQUERY: respond_zset_zquery(cd, v[1], v[2], v[3], v[4], v[5], v[6]); break;
-            case COMMAND::ZRANK: respond_zset_zrank(cd, v[1], v[2], v[3]); break;
-            case COMMAND::ZSELECT: respond_zset_zselect(cd, v[1], v[2], v[3]); break;
+            case COMMAND::TO_ZSET: respond_to_zset(cd, table_no, v[2]); break;
+            case COMMAND::ZADD: respond_zset_zadd(cd, table_no, v[2], v[3], v[4]); break;
+            case COMMAND::ZLOOKUP: respond_zset_zlookup(cd, table_no, v[2], v[3]); break;
+            case COMMAND::ZREM: respond_zset_zrem(cd, table_no, v[2], v[3]); break;
+            case COMMAND::ZQUERY: respond_zset_zquery(cd, table_no, v[2], v[3], v[4], v[5], v[6]); break;
+            case COMMAND::ZRANK: respond_zset_zrank(cd, table_no, v[2], v[3]); break;
+            case COMMAND::ZSELECT: respond_zset_zselect(cd, table_no, v[2], v[3]); break;
 
             default: std::unreachable(); break;
         }
@@ -703,10 +637,26 @@ void process_remaining_reqs(client_data *const cd)
     cd->want_write = true;
 }
 
+void handle_SIGINT(int signal)
+{
+    std::cout << "\nReceived SIGINT. Exiting with return value: " << signal << "\n";
+    []()
+    {
+        for(int i = 0; i < 16; ++i) delete glob_table[i];
+        return 0;
+    }();
+    std::exit(signal);
+}
+
 #define MAX_EVENTS 256
 int main()
 {
     std::signal(SIGINT, handle_SIGINT);
+    []()
+    {
+        for(int i = 0; i < 16; ++i) glob_table.insert({i, new hopscotch_map<std::string>});
+        return 0;
+    }();
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if(fd < 0)
@@ -766,7 +716,7 @@ int main()
             {
                 auto next = tn->next;
                 entry *e = container_of(entry,timer_node,tn);
-                auto table = glob_table["NEWTABLE"];
+                auto table = glob_table[e->table_no];
                 table->remove(&e->key);
                 delete e;
                 tn = next;

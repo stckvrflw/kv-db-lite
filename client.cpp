@@ -97,19 +97,19 @@ int main(int argc, char *argv[])
 
     std::vector<std::string> const prompts =
     {
-        "99 NEWTABLE",
-        "0 NEWTABLE",
-        "0 NEWTABLE",
-        "1 NEWTABLE 69",
-        "2 NEWTABLE 69 420",
-        "1 NEWTABLE 69",
-        "1 NEWTABLE 68",
-        "1 NEWTABLE",
-        "1 NEWTABL3 69",
-        "3 NEWTABLE 69",
-        "3 NEWTABLE 68",
-        "2 NEWTABLE 69 225",
-        "1 NEWTABLE 69"
+        "99 0",
+        "0 0",
+        "0 0",
+        "1 0 69",
+        "2 0 69 420",
+        "1 0 69",
+        "1 0 68",
+        "1 0",
+        "1 -1 69",
+        "3 0 69",
+        "3 0 68",
+        "2 0 69 225",
+        "1 0 69"
     };
 
     query_pipelined(fd, prompts);
@@ -118,21 +118,21 @@ int main(int argc, char *argv[])
 
     std::vector<std::string> const prompt_zset = 
     {
-        "4 NEWTABLE",
-        "4 NEWTABLE 69",
-        "5 NEWTABLE 69 0.1 bart",
-        "5 NEWTABLE 69 0.2 lisa",
-        "5 NEWTABLE 69 0.3 homer",
-        "5 NNEWTABLET 69 0.3 homer",
-        "6 NEWTABLE 69 lisa",
-        "7 NEWTABLE 69 lisa",
-        "6 NEWTABLE 69 lisa",
-        "8 NEWTABLE 69 0.1 bart 0 2",
-        "9 NEWTABLE 69 homer",
-        "10 NEWTABLE 69 1",
-        "8 NEWTABLE 69 0.4 apu 0 5",
-        "10 NEWTABLE 69 -1",
-        "10 NEWTABLE 69 3"
+        "4 0",
+        "4 0 69",
+        "5 0 69 0.1 bart",
+        "5 0 69 0.2 lisa",
+        "5 0 69 0.3 homer",
+        "5 16 69 0.3 homer",
+        "6 0 69 lisa",
+        "7 0 69 lisa",
+        "6 0 69 lisa",
+        "8 0 69 0.1 bart 0 2",
+        "9 0 69 homer",
+        "10 0 69 1",
+        "8 0 69 0.4 apu 0 5",
+        "10 0 69 -1",
+        "10 0 69 3"
     };
 
     query_pipelined(fd, prompt_zset);
