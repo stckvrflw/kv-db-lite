@@ -33,14 +33,10 @@ struct rbnode
 template<class T>
 concept Comparator = std::is_invocable_r_v<int, T, rbnode*, rbnode*>;
 
-template<Comparator Comp>
 class rbtree
 {
     template<class U, class V>
     friend class zset;
-
-    template<Comparator>
-    friend class rbtree;
 
     public:
     rbnode *root;
@@ -48,7 +44,7 @@ class rbtree
     std::size_t size__;
     std::function<int(rbnode*,rbnode*)> comp;
 
-    using is_comp_nonthrowing = std::is_nothrow_invocable_r<int,Comp,rbnode*,rbnode*>;
+    using is_comp_nonthrowing = std::is_nothrow_invocable_r<int,decltype(comp),rbnode*,rbnode*>;
 
     inline void count_update(rbnode *n) noexcept
     {if(n) n->count = 1 + (n->l?n->l->count:0) + (n->r?n->r->count:0);}
@@ -232,13 +228,13 @@ class rbtree
     }
 
     public:
-    rbtree() noexcept: root(nullptr), size__(0), comp(Comp{}) {};
+    rbtree() = delete;
+    template<Comparator Comp>
     rbtree(Comp comp) noexcept: root(nullptr), size__(0), comp(comp) {}
     rbtree(rbtree const &other) = delete;
     rbtree& operator=(rbtree const &other) = delete;
 
-    template<class OtherComp>
-    void swap(rbtree<OtherComp> &other) noexcept
+    void swap(rbtree &other) noexcept
     {
         using std::swap;
         swap(root, other.root);
@@ -476,8 +472,7 @@ class rbtree
     }
 };
 
-template<class comp, class othercomp>
-inline void swap(rbtree<comp> &a, rbtree<othercomp> &b) noexcept
+inline void swap(rbtree &a, rbtree &b) noexcept
 {
     a.swap(b);
 }

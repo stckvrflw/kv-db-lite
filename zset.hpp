@@ -49,7 +49,7 @@ class zset
     friend class zset;
 
     private:
-    rbtree<TreeComp> tree;
+    rbtree tree;
     hopscotch_map<HashKey> map;
 
     public:
