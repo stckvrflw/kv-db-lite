@@ -128,20 +128,19 @@ struct alignas(cache_line_size) Entry
     };
     timer_node_t timer_node;
     TYPE_INFO ti;
-    char table_no;
 
     Entry() = delete;
-    Entry(K &&key, TYPE_INFO ti, char table_no): key(std::move(key)), ti(ti), table_no(table_no)
+    Entry(K &&key, TYPE_INFO ti): key(std::move(key)), ti(ti)
     {
         using namespace std::literals::chrono_literals;
         entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
     }
-    Entry(K &&key, std::string &&value, char table_no): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING), table_no(table_no)
+    Entry(K &&key, std::string &&value): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING)
     {
         using namespace std::literals::chrono_literals;
         entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
     }
-    Entry(K &&key, zset<std::string> &&value, char table_no): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET), table_no(table_no)
+    Entry(K &&key, zset<std::string> &&value): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET)
     {
         using namespace std::literals::chrono_literals;
         entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
@@ -178,7 +177,8 @@ struct alignas(cache_line_size) Entry
 
 using entry = Entry<std::string>;
 
-std::unordered_map<int, hopscotch_map<std::string>*> glob_table;
+std::unordered_map<int, hopscotch_map<std::string,non_owning>*> glob_table;
+hopscotch_map<entry*,owning,char> *entry_table_assoc;
 
 COMMAND get_command(unsigned data)
 {
@@ -298,8 +298,9 @@ inline void respond_upsert(client_data *const cd, int table_no, std::string cons
     }
     else
     {
-        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), std::move(*const_cast<std::string*>(&value)), table_no);
+        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), std::move(*const_cast<std::string*>(&value)));
         found = table->insert(&newentry->key);
+        assert(entry_table_assoc->insert({newentry, table_no}));
     }
 
     if(found)
@@ -315,7 +316,9 @@ inline void respond_delete(client_data *const cd, int table_no, std::string cons
     if(deleted)
     {
         dispatch_respond(cd, RECORD_ERASED);
-        delete container_of(entry,key,deleted);
+        entry *e = container_of(entry,key,deleted);
+        delete e;
+        entry_table_assoc->remove(e);
     }
     else
     dispatch_respond(cd, KEY_NOT_EXIST);
@@ -327,9 +330,10 @@ inline void respond_to_zset(client_data *const cd, int table_no, std::string con
     auto found = table->lookup(&key);
     if(!found)
     {
-        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET, table_no);
+        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET);
         new(&newentry->zv) zset<std::string>();
         found = table->insert(&newentry->key);
+        assert(entry_table_assoc->insert({newentry, table_no}));
     }
     else
     {
@@ -657,6 +661,7 @@ int main()
         for(int i = 0; i < 16; ++i) glob_table.insert({i, new hopscotch_map<std::string>});
         return 0;
     }();
+    entry_table_assoc = new hopscotch_map<entry*,owning,char>(1ull);
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if(fd < 0)
@@ -716,9 +721,11 @@ int main()
             {
                 auto next = tn->next;
                 entry *e = container_of(entry,timer_node,tn);
-                auto table = glob_table[e->table_no];
+                auto table_no = entry_table_assoc->lookup(e);
+                auto table = glob_table[table_no];
                 table->remove(&e->key);
                 delete e;
+                assert(entry_table_assoc->remove(e));
                 tn = next;
             }
         };

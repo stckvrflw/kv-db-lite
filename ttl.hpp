@@ -97,7 +97,7 @@ class timer
     private:
     using Container = std::conditional_t<std::is_void_v<T>, default_my_timestamp_counter, T>;
     priority_queue<my_timestamp*,my_timestamp_comp,Container::propagate_idx,Container> pq;
-    hopscotch_map<my_timestamp,my_timestamp_hash> hm;
+    hopscotch_map<my_timestamp,non_owning,V_placeholder,my_timestamp_hash> hm;
 
     public:
     timer() noexcept(
@@ -140,7 +140,7 @@ class timer
             ++c->counter;
         }
         c->push_front(tn);
-        return container_of(Container,ts,found);
+        return c;
     }
 
     my_timestamp next_deadline() noexcept
