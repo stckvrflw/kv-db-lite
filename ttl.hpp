@@ -165,6 +165,8 @@ class timer
         assert(pq.size() == hm.size());
         Container *c = container_of(Container,ts,deleted);
         timer_node_t *head = c->head;
+        
+        if(c->counter <= 0)
         delete c;
 
         return head;
