@@ -5,7 +5,7 @@
 #include <utility>
 #include <functional>
 
-inline const std::vector<std::size_t> prime_growth_factor
+constinit std::array<std::size_t, 26> prime_growth_factor
 {
     53,
     97,
@@ -35,53 +35,165 @@ inline const std::vector<std::size_t> prime_growth_factor
     1610612741
 };
 
-struct bucket
+template<class K>
+struct bucket0
 {
-    void *key;
+    K *key;
     unsigned long long hashval;
     unsigned hop_info = 0;
     char home = -1;
+
+    bucket0() = default;
+
+    template<class V>
+    bucket0(K *key, V &&value, unsigned long long hashval, char home) 
+    noexcept: key(key), hashval(hashval), home(home) {}
+
+    inline void swap(bucket0 &other) noexcept
+    {
+        using std::swap;
+        swap(key, other.key);
+        swap(hashval, other.hashval);
+        swap(home, other.home);
+        // hop_info is omitted on purpose
+    }
 };
 
-// hopscotch_map is a non-owning hash table
-template<typename K, class hash_f = std::hash<K>, int H = 8, bool use_prime_growth = true>
-requires (H > 0 && H <= 32 && std::is_nothrow_invocable_v<hash_f,K>)
-class hopscotch_map
+template<class K, class V>
+struct bucket1
 {
+    K key;
+    V value;
+    unsigned long long hashval;
+    unsigned hop_info = 0;
+    char home = -1;
+
+    bucket1() = default;
+
+    bucket1(K &&key, V &&value, unsigned long long hashval, char home)
+    noexcept(std::is_nothrow_move_assignable_v<K> && std::is_nothrow_move_assignable_v<V> &&
+    std::is_nothrow_move_constructible_v<K> && std::is_nothrow_move_constructible_v<V>):
+    key(std::move(key)), value(std::move(value)), hashval(hashval), home(home) {}
+
+    inline void swap(bucket1 &other) noexcept(std::is_nothrow_swappable_v<K> && std::is_nothrow_swappable_v<V>)
+    {
+        using std::swap;
+        swap(key, other.key);
+        swap(value, other.value);
+        swap(hashval, other.hashval);
+        swap(home, other.home);
+        // bucket does not own hop_info
+    }
+};
+
+template<class K>
+inline void swap(bucket0<K> &a, bucket0<K> &b) noexcept
+{
+    a.swap(b);
+}
+
+template<class K, class V>
+inline void swap(bucket1<K,V> &a, bucket1<K,V> &b) noexcept(noexcept(a.swap(b)))
+{
+    a.swap(b);
+}
+
+struct V_placeholder {};
+
+template<class K, class V>
+struct owning 
+{
+    static constexpr bool value = 1;
+    using bucket    = bucket1<K,V>;
+    using Arg       = K const &;
+    using Ret       = V;
+    using RetInsert = bool;
+    using ArgInsert = std::pair<K,V>;
+};
+
+template<class K, class V = V_placeholder>
+struct non_owning 
+{
+    static constexpr bool value = 0;
+    using bucket    = bucket0<K>;
+    using Arg       = K const*const;
+    using Ret       = K*;
+    using RetInsert = K*;
+    using ArgInsert = std::pair<K*,V>;
+};
+
+template
+<
+    typename K, 
+    template<class,class> class policy = non_owning, 
+    class V = V_placeholder, 
+    class hash_f = std::hash<K>, 
+    int H = 8, 
+    bool use_prime_growth = true
+>
+requires 
+(
+    H > 0 && 
+    H <= 32 && 
+    std::is_nothrow_invocable_v<hash_f,K> && 
+    (std::is_same_v<policy<K,V>,owning<K,V>> || std::is_same_v<policy<K,V>,non_owning<K,V>>)
+)
+class hopscotch_map: policy<K,V>
+{
+    using rules     = policy<K,V>;
+    using bucket    = rules::bucket;
+    using Arg       = rules::Arg;
+    using Ret       = rules::Ret;
+    using RetInsert = rules::RetInsert;
+    using ArgInsert = rules::ArgInsert;
+    static constexpr bool is_owning = rules::value;
+
     template<class U, class v>
     friend class zset;
-
-    template<typename k,class hf,int h,bool upg>
-    requires (h > 0 && h <= 32 && std::is_nothrow_invocable_v<hf,k>)
-    friend class hopscotch_map;
 
     private:
     std::vector<bucket> v__;
     std::size_t size__;
     double load_factor__;
-    std::function<unsigned long long(K)> hash_func;
     [[no_unique_address]] std::conditional_t<use_prime_growth,unsigned char,std::monostate> pg_idx;
+
+    struct resolve_return
+    {
+        inline constexpr auto operator()(auto const &if_own, auto const &if_non_own) const noexcept -> decltype(auto)
+        {
+            if constexpr(is_owning) return if_own;
+            else return if_non_own;
+        }
+    };
+
+    inline auto hash(auto const &key) const noexcept 
+    {
+        if constexpr(is_owning) return hash_f{}(key);
+        else return hash_f{}(*key);
+    }
 
     inline unsigned long long hash_correction(unsigned long long hv) const noexcept
     {return hv % v__.size();}
 
-    K *insert__(K *key, unsigned long long hashval) noexcept(noexcept(rehash()))
+    RetInsert insert__(ArgInsert &&arg, unsigned long long hashval) noexcept(noexcept(rehash()))
     {
+        bucket newbucket(std::move(arg.first),std::move(arg.second),hashval,0);
+        auto &key = newbucket.key;
+
         AGAIN:
         std::size_t i = hash_correction(hashval);
-        bool is_key_equal = hashval != v__[i].hashval ? false : is_key_eq(reinterpret_cast<K*>(v__[i].key),key);
+        bool is_key_equal = hashval != v__[i].hashval ? false : is_key_eq(v__[i].key,key);
         if(v__[i].home == -1)
         {
-            v__[i].hashval = hashval;
-            v__[i].key = key;
-            v__[i].home = 0;
+            ::swap(v__[i], newbucket);
             v__[i].hop_info |= 1;
             ++size__;
-            return key;
+
+            return resolve_return{}(true, v__[i].key);
         }
         else if(is_key_equal)
         {
-            return reinterpret_cast<K*>(v__[i].key);
+            return resolve_return{}(false, v__[i].key);
         }
         else
         {
@@ -89,10 +201,10 @@ class hopscotch_map
             std::size_t ji_dist = 1;
             while(v__[j].home != -1 && j != i)
             {
-                is_key_equal = hashval != v__[j].hashval ? false : is_key_eq(reinterpret_cast<K*>(v__[j].key),key);
+                is_key_equal = hashval != v__[j].hashval ? false : is_key_eq(v__[j].key,key);
                 if(is_key_equal)
                 {
-                    return reinterpret_cast<K*>(v__[j].key);
+                    return resolve_return{}(false, v__[j].key);
                 }
                 j = (j+1) % v__.size();
                 ++ji_dist;
@@ -125,24 +237,21 @@ class hopscotch_map
                 local_hop_info &= ~(1u << v__[k].home);
                 local_hop_info |= (1u << (v__[k].home + dist));
                 
-                v__[j].hashval = v__[k].hashval;
-                v__[j].key = v__[k].key;
-                v__[j].home = v__[k].home + dist;
+                ::swap(v__[j], v__[k]);
+                v__[j].home += dist;
 
                 j = k;
                 ji_dist -= dist;
             }
 
-            v__[j].hashval = hashval;
-            v__[j].key = key;
-            v__[j].home = ji_dist;
-
+            newbucket.home = ji_dist;
+            ::swap(v__[j], newbucket);
             auto &local_hop_info = v__[i].hop_info;
             assert(((local_hop_info >> v__[j].home) & 1) != 1);
             local_hop_info |= (1 << v__[j].home);
 
             ++size__;
-            return key;
+            return resolve_return{}(true, v__[j].key);
         }
         std::unreachable();
     }
@@ -150,6 +259,7 @@ class hopscotch_map
     void rehash() noexcept(!use_prime_growth)
     {
         std::vector<bucket> tmp;
+
         if constexpr(use_prime_growth)
         {
             ++pg_idx;
@@ -158,6 +268,7 @@ class hopscotch_map
             tmp.resize(prime_growth_factor[pg_idx]);
         }
         else tmp.resize(v__.size() * 2 + 1);
+
         tmp.swap(v__);
         std::size_t lim = size__ + 1;
         size__ = 0;
@@ -167,17 +278,28 @@ class hopscotch_map
         {
             if(b.home != -1) 
             {
-                this->insert__(reinterpret_cast<K*>(b.key), b.hashval);
+                V value;
+                if constexpr(is_owning)
+                value = std::move(b.value);
+
+                this->insert__({std::move(b.key), std::move(value)}, b.hashval);
                 if(++cnt == lim) break;
             }
         }
     }
 
-    inline bool is_key_eq(K const*const &a, K const*const &b) const noexcept
-    {return a ? *a == *b : false;}
+    inline bool is_key_eq(K const *const a, K const *const b) const noexcept
+    {
+        return a ? *a == *b : false;
+    }
+
+    inline bool is_key_eq(K const &a, K const &b) const noexcept
+    {
+        return a == b;
+    }
 
     public:
-    hopscotch_map() noexcept: size__(0), load_factor__(0.75), hash_func(hash_f{})
+    hopscotch_map() noexcept: size__(0), load_factor__(0.75)
     {
         if constexpr(use_prime_growth)
         {
@@ -187,7 +309,7 @@ class hopscotch_map
         else
         v__.resize(1);
     }
-    hopscotch_map(std::size_t nbuckets) noexcept(!use_prime_growth): size__(0), load_factor__(0.75), hash_func(hash_f{})
+    hopscotch_map(std::size_t nbuckets) noexcept(!use_prime_growth): size__(0), load_factor__(0.75)
     {
         if constexpr(use_prime_growth)
         {
@@ -202,25 +324,36 @@ class hopscotch_map
     hopscotch_map(hopscotch_map const &other) = delete;
     hopscotch_map &operator=(hopscotch_map const &other) = delete;
 
-    template<class hf>
-    inline void swap(hopscotch_map<K,hf,H,use_prime_growth> &other) noexcept
+    inline void swap(hopscotch_map &other) noexcept
     {
         using std::swap;
         swap(v__, other.v__);
         swap(size__, other.size__);
         swap(load_factor__, other.load_factor__);
-        swap(hash_func, other.hash_func);
+        if constexpr(use_prime_growth)
+        swap(pg_idx, other.pg_idx);
     }
 
-    K *insert(K *key) noexcept(noexcept(insert__(std::declval<K*>(),std::declval<unsigned long long>())))
+    RetInsert insert(ArgInsert arg) 
+    noexcept(noexcept(insert__(std::declval<ArgInsert&&>(),std::declval<unsigned long long>())))
     {
-        auto hashval = hash_func(*key);
-        return insert__(key, hashval);
+        unsigned long long hashval = hash_f{}(arg.first);
+
+        return insert__(std::move(arg), hashval);
     }
 
-    K *lookup(K const *const key) const noexcept
+    RetInsert insert(K *arg) 
+    noexcept(noexcept(insert__(std::pair{std::declval<K*>(),std::declval<V>()},std::declval<unsigned long long>())))
     {
-        auto hashval = hash_func(*key);
+        unsigned long long hashval = hash_f{}(*arg);
+
+        return insert__({arg, V{}}, hashval);
+    }
+
+    Ret lookup(Arg key) const noexcept
+    {
+        unsigned long long hashval = hash(key);
+
         std::size_t i = hash_correction(hashval);
         auto hop_info = v__[i].hop_info;
         while(hop_info)
@@ -228,46 +361,59 @@ class hopscotch_map
             int constexpr bitlen = std::countl_zero(static_cast<decltype(bucket::hop_info)>(0));
             int offset = bitlen - (std::countl_zero(hop_info) + 1);
             auto curr = (i+offset)%v__.size();
-            bool is_key_equal = hashval != v__[curr].hashval ? false : is_key_eq(reinterpret_cast<K*>(v__[curr].key),key);
             
-            if(is_key_equal) return reinterpret_cast<K*>(v__[curr].key);
-
-            hop_info &= ~(1 << offset);
-        }
-
-        return nullptr;
-    }
-
-    K *remove(K const *const key) noexcept
-    {
-        auto hashval = hash_func(*key);
-        std::size_t i = hash_correction(hashval);
-        auto hop_info = v__[i].hop_info;
-        while(hop_info)
-        {
-            int constexpr bitlen = std::countl_zero(static_cast<decltype(bucket::hop_info)>(0));
-            int offset = bitlen - (std::countl_zero(hop_info) + 1);
-            auto curr = (i+offset)%v__.size();
-            bool is_key_equal = hashval != v__[curr].hashval ? false : is_key_eq(reinterpret_cast<K*>(v__[curr].key),key);
-
-            if(is_key_equal)
+            if(v__[curr].home != -1) 
             {
-                auto &local_hop_info = v__[i].hop_info;
-                assert(((local_hop_info >> offset) & 1) == 1);
-                local_hop_info &= ~(1 << offset);
-
-                v__[curr].home = -1;
-                auto ret = v__[curr].key;
-                v__[curr].key = nullptr;
+                bool is_key_equal = hashval != v__[curr].hashval ? false : is_key_eq(v__[curr].key,key);
                 
-                --size__;
-                return reinterpret_cast<K*>(ret);
+                if(is_key_equal)
+                {
+                    V value;
+                    if constexpr(is_owning) value = v__[curr].value;
+
+                    return resolve_return{}(value, v__[curr].key);
+                }
             }
 
             hop_info &= ~(1 << offset);
         }
 
-        return nullptr;
+        return resolve_return{}(false, static_cast<K*>(nullptr));
+    }
+
+    RetInsert remove(Arg key) noexcept
+    {
+        unsigned long long hashval = hash(key);
+
+        std::size_t i = hash_correction(hashval);
+        auto hop_info = v__[i].hop_info;
+        while(hop_info)
+        {
+            int constexpr bitlen = std::countl_zero(static_cast<decltype(bucket::hop_info)>(0));
+            int offset = bitlen - (std::countl_zero(hop_info) + 1);
+            auto curr = (i+offset)%v__.size();
+            
+            if(v__[curr].home != -1)
+            {
+                bool is_key_equal = hashval != v__[curr].hashval ? false : is_key_eq(v__[curr].key,key);
+
+                if(is_key_equal)
+                {
+                    auto &local_hop_info = v__[i].hop_info;
+                    assert(((local_hop_info >> offset) & 1) == 1);
+                    local_hop_info &= ~(1 << offset);
+
+                    v__[curr].home = -1;
+                    
+                    --size__;
+                    return resolve_return{}(true, v__[curr].key);
+                }
+            }
+
+            hop_info &= ~(1 << offset);
+        }
+
+        return resolve_return{}(false, static_cast<K*>(nullptr));
     }
 
     std::size_t capacity() const noexcept
@@ -289,20 +435,8 @@ class hopscotch_map
     {load_factor__ = new_load_factor;}
 };
 
-template<class k, class hf, int H, bool upg, class kk, class hhff, int HH, bool uuppgg>
-inline void swap(hopscotch_map<k,hf,H,upg> &a, hopscotch_map<kk,hhff,HH,uuppgg> &b) noexcept
-{
-    static_assert(false, "Can only swap if pointer type(k), bucket size(H) and growth method are the same.");
-}
-
-template<class k, class hf, int H, bool upg, class hhff>
-inline void swap(hopscotch_map<k,hf,H,upg> &a, hopscotch_map<k,hhff,H,upg> &b) noexcept
-{
-    a.swap(b);
-}
-
-template<class k, class hf, int H, bool upg>
-inline void swap(hopscotch_map<k,hf,H,upg> &a, hopscotch_map<k,hf,H,upg> &b) noexcept
+template<typename K, template<class,class> class policy, class V, class hash_f, int H, bool use_prime_growth>
+inline void swap(hopscotch_map<K,policy,V,hash_f,H,use_prime_growth> &a, hopscotch_map<K,policy,V,hash_f,H,use_prime_growth> &b) noexcept
 {
     a.swap(b);
 }
