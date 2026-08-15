@@ -106,7 +106,7 @@ struct owning
     static constexpr bool value = 1;
     using bucket    = bucket1<K,V>;
     using Arg       = K const &;
-    using Ret       = V;
+    using Ret       = std::optional<V>;
     using RetInsert = bool;
     using ArgInsert = std::pair<K,V>;
 };
@@ -368,17 +368,17 @@ class hopscotch_map: policy<K,V>
                 
                 if(is_key_equal)
                 {
-                    V value;
+                    Ret value;
                     if constexpr(is_owning) value = v__[curr].value;
 
-                    return resolve_return{}(value, v__[curr].key);
+                    return resolve_return{}(std::move(value), v__[curr].key);
                 }
             }
 
             hop_info &= ~(1 << offset);
         }
 
-        return resolve_return{}(false, static_cast<K*>(nullptr));
+        return resolve_return{}(std::nullopt, static_cast<K*>(nullptr));
     }
 
     RetInsert remove(Arg key) noexcept
