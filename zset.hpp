@@ -62,7 +62,7 @@ class zset
     {
         for(auto &bucket: map.v__)
         {
-            if(bucket.key)
+            if(bucket.home != -1 && bucket.key)
             delete container_of(znode,name,bucket.key);
         }
         tree.root = nullptr;
