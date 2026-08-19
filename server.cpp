@@ -1,184 +1,27 @@
 #include <string>
-#include <string_view>
 #include <iostream>
 #include <vector>
 #include <sstream>
 #include <cstring>
-#include <unordered_map>
 #include <csignal>
-#include <utility>
 
 #include "common.hpp"
+#include "client.hpp"
 #include "hash_table.hpp"
 #include "zset.hpp"
 #include "ttl.hpp"
+#include "Entry.hpp"
 
 extern "C"
 {
 #include <sys/epoll.h>
 }
 
-struct client_data
-{
-    struct sockaddr_in addr;
-    int fd;
-    std::vector<char> inbuf;
-    size_t inoffset;
-    std::vector<char> outbuf;
-    size_t outoffset;
-    unsigned nprocessed;
-    bool want_write;
-    my_timestamp expired;
-
-    client_data(): inbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), outbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), 
-    inoffset(0), outoffset(HEADER_SIZ), nprocessed(0), want_write(false), expired(my_timestamp{}) {}
-
-    client_data(my_timestamp exp): inbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), outbuf(std::vector<char>(HEADER_SIZ+K_MAX_MSG,-1)), 
-    inoffset(0), outoffset(HEADER_SIZ), nprocessed(0), want_write(false), expired(exp) {}
-};
-
-static int read_until_eagain(int clientfd, std::vector<char> &inbuf, size_t &offset)
-{
-    while (true)
-    {
-        if(offset >= K_MAX_MSG + HEADER_SIZ) break;
-
-        ssize_t nread = read(clientfd, inbuf.data() + offset, HEADER_SIZ+K_MAX_MSG);
-        if(nread == 0)
-        {
-            return 0;
-        }
-        else if(nread == -1)
-        {
-            if(errno == EAGAIN || errno == EWOULDBLOCK)
-            {
-                break;
-            }
-            else 
-            {
-                return -1;
-            }
-        }
-
-        offset += nread;
-    }
-
-    return offset;
-}
-
-static int write_until_eagain(int clientfd, std::vector<char> &outbuf, std::size_t len, int offset)
-{
-    int i = offset;
-    while(i < len)
-    {
-        ssize_t nwrite = write(clientfd, outbuf.data() + i, len);
-        if(nwrite == -1)
-        {
-            if(errno == EAGAIN || errno == EWOULDBLOCK)
-            {
-                return i;
-            }
-            else
-            {
-                return -1;
-            }
-        }
-        i += nwrite;
-    }
-    
-    return i;
-}
-
-static void respond_to_client(client_data *cd)
-{
-    *reinterpret_cast<unsigned*>(&cd->outbuf[0]) = cd->nprocessed;
-    cd->outbuf[cd->outoffset++] = 0;
-    std::cout << "Responding " << cd->nprocessed << " requests.\n" ;
-}
-
-std::string print_addr(struct sockaddr_in const &addr)
-{
-    uint32_t clientip = ntohl(addr.sin_addr.s_addr);
-    uint16_t clientport = ntohs(addr.sin_port);
-    std::stringstream ss;
-    ss << (clientip >> 24 & 255) << "." << (clientip >> 16 & 255)
-    <<"." << (clientip >> 8 & 255) << "." << (clientip & 255) << ":" << clientport;
-
-    return ss.str();
-}
-
-enum class TYPE_INFO: int
-{
-    STRING,
-    ZSET
-};
-
 my_timestamp global_now; 
-timer<Entry_ttl_counter> entry_expiration_watchdog{};
+timer<Entry_ttl_counter> entry_expiration_watchdog;
 
-#define DEFAULT_ENTRY_DUR 3600s
-template<class K>
-struct alignas(cache_line_size) Entry
-{
-    K key;
-    union
-    {
-        std::string sv;
-        zset<std::string> zv;
-    };
-    timer_node_t timer_node;
-    TYPE_INFO ti;
-
-    Entry() = delete;
-    Entry(K &&key, TYPE_INFO ti): key(std::move(key)), ti(ti)
-    {
-        using namespace std::literals::chrono_literals;
-        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
-    }
-    Entry(K &&key, std::string &&value): key(std::move(key)), sv(std::move(value)), ti(TYPE_INFO::STRING)
-    {
-        using namespace std::literals::chrono_literals;
-        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
-    }
-    Entry(K &&key, zset<std::string> &&value): key(std::move(key)), zv(std::move(value)), ti(TYPE_INFO::ZSET)
-    {
-        using namespace std::literals::chrono_literals;
-        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
-    }
-
-    void renew_expiration()
-    {
-        entry_expiration_watchdog.remove(&timer_node);
-
-        using namespace std::literals::chrono_literals;
-        entry_expiration_watchdog.register_epoch(global_now + DEFAULT_ENTRY_DUR, &timer_node);
-    }
-
-    ~Entry()
-    {
-        switch(ti)
-        {
-            case TYPE_INFO::STRING:
-            sv.~basic_string();
-            break;
-
-            case TYPE_INFO::ZSET:
-            zv.~zset();
-            break;
-
-            default:
-            std::unreachable();
-            break;
-        }
-
-        entry_expiration_watchdog.remove(&timer_node);
-    }
-};
-
-using entry = Entry<std::string>;
-
-std::unordered_map<int, hopscotch_map<std::string,non_owning>*> glob_table;
-hopscotch_map<entry*,owning,char> *entry_table_assoc;
+hopscotch_map<int,owning,hopscotch_map<std::string,non_owning>*,std::hash<int>,16,false> glob_table(16);
+hopscotch_map<entry*,owning,char> entry_table_assoc(256);
 
 COMMAND get_command(unsigned data)
 {
@@ -203,442 +46,38 @@ COMMAND get_command(unsigned data)
     std::unreachable();
 }
 
-std::string_view constexpr REQ_UNKNOWN("Request Invalid.");
-std::string_view constexpr TABLE_EXIST("Table already exist.");
-std::string_view constexpr TABLE_NOT_EXIST("Table does not exist.");
-std::string_view constexpr TABLE_CREATED("Table created.");
-std::string_view constexpr KEY_NOT_EXIST("Key does not exist.");
-std::string_view constexpr RECORD_UPSERTED("Record inserted/updated.");
-std::string_view constexpr RECORD_ERASED("Record deleted.");
-std::string_view constexpr ERR_MISC("Error during operation.");
-
-std::string_view constexpr ZADD("Zadd success.");
-std::string_view constexpr ZLOOKUP_NIL("Znode does not exist.");
-std::string_view constexpr ZREM("Zrem success.");
-std::string_view constexpr ZQUERY_NONE("[NONE]");
-std::string_view constexpr ZSELECT_OOB("Rank is not in the set.");
-std::string_view constexpr NOT_A_ZSET("Type mismatch: not a Zset.");
-std::string_view constexpr ALREADY_ZSET("Associated value is already a Zset.");
-
-std::string_view constexpr ARG_COUNT_ERROR("Need more arguments for given command.");
-std::string_view constexpr CONN_EXPIRED("Connection timed out.");
-
-inline void dispatch_respond(client_data *cd, std::string_view resp)
+void process_remaining_reqs(client *const c)
 {
-    auto it = cd->outbuf.begin() + cd->outoffset;
-    *reinterpret_cast<int*>(&(*it)) = resp.length();
-    std::copy(resp.begin(), resp.end(), it + HEADER_SIZ);
-    
-    cd->outoffset += HEADER_SIZ + resp.length();
-}
-
-inline bool is_table_exist(int table_no)
-{
-    return glob_table.contains(table_no);
-}
-
-inline void respond_create_table(client_data *const cd, int table_no)
-{
-    dispatch_respond(cd, "DISABLED");
-}
-
-inline void respond_read(client_data *const cd, int table_no, std::string const &key)
-{
-    auto table = glob_table[table_no];
-    auto found = table->lookup(&key);
-    if(!found)
-    {
-        dispatch_respond(cd, KEY_NOT_EXIST);
-        return;
-    }
-
-    entry *e = container_of(entry,key,found);
-    switch(e->ti)
-    {
-        case TYPE_INFO::STRING:
-        dispatch_respond(cd, e->sv);
-        break;
-        case TYPE_INFO::ZSET:
-        {
-        std::string res = "[Zset of size " + std::to_string(e->zv.size()) + ']';
-        dispatch_respond(cd, res);
-        }
-        break;
-        default:
-        std::unreachable();
-        break;
-    }
-    e->renew_expiration();
-}
-
-inline void respond_upsert(client_data *const cd, int table_no, std::string const &key, std::string const &value)
-{
-    auto table = glob_table[table_no];
-    auto found = table->lookup(&key);
-    if(found) 
-    {
-        entry *e = container_of(entry,key,found);
-        switch(e->ti)
-        {
-            case TYPE_INFO::STRING:
-            get_field(entry,key,found,sv) = std::move(value);
-            break;
-            case TYPE_INFO::ZSET:
-            {
-                e->zv.~zset();
-                new(&e->sv) std::string(std::move(value));
-                e->ti = TYPE_INFO::STRING;
-            }
-            break;
-            default:
-            std::unreachable();
-            break;
-        }
-        e->renew_expiration();
-    }
-    else
-    {
-        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), std::move(*const_cast<std::string*>(&value)));
-        found = table->insert(&newentry->key);
-        assert(entry_table_assoc->insert({newentry, table_no}));
-    }
-
-    if(found)
-    dispatch_respond(cd, RECORD_UPSERTED);
-    else
-    dispatch_respond(cd, ERR_MISC);
-}
-
-inline void respond_delete(client_data *const cd, int table_no, std::string const &key)
-{
-    auto &table = glob_table[table_no];
-    auto deleted = table->remove(&key);
-    if(deleted)
-    {
-        dispatch_respond(cd, RECORD_ERASED);
-        entry *e = container_of(entry,key,deleted);
-        delete e;
-        entry_table_assoc->remove(e);
-    }
-    else
-    dispatch_respond(cd, KEY_NOT_EXIST);
-}
-
-inline void respond_to_zset(client_data *const cd, int table_no, std::string const &key)
-{
-    auto table = glob_table[table_no];
-    auto found = table->lookup(&key);
-    if(!found)
-    {
-        entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET);
-        new(&newentry->zv) zset<std::string>();
-        found = table->insert(&newentry->key);
-        assert(entry_table_assoc->insert({newentry, table_no}));
-    }
-    else
-    {
-        entry *e = container_of(entry,key,found);
-        if(e->ti == TYPE_INFO::ZSET)
-        {
-            dispatch_respond(cd, ALREADY_ZSET);
-            return;
-        }
-        e->sv.~basic_string();
-        new(&e->zv) zset<std::string>();
-        e->ti = TYPE_INFO::ZSET;
-        e->renew_expiration();
-    }
-
-    if(found)
-    dispatch_respond(cd, RECORD_UPSERTED);
-    else
-    dispatch_respond(cd, ERR_MISC);
-}
-
-inline void respond_zset_zadd(client_data *const cd, int table_no, std::string const &key, std::string const &score, std::string const &name)
-{
-    auto table = glob_table[table_no];
-    auto found = table->lookup(&key);
-    
-    entry *e = container_of(entry,key,found);
-    if(e->ti != TYPE_INFO::ZSET)
-    {
-        dispatch_respond(cd, NOT_A_ZSET);
-        return;
-    }
-    e->renew_expiration();
-
-    double scr = std::stod(score);
-    znode *zn = new znode{.score=scr, .name=std::move(name)};
-    auto inserted = e->zv.zadd(zn);
-
-    if(!inserted)
-    {
-        dispatch_respond(cd, ERR_MISC);
-        delete zn;
-    }
-    else
-    dispatch_respond(cd, ZADD);
-}
-
-inline void respond_zset_zlookup(client_data *const cd, int table_no, std::string const &key, std::string const &name)
-{
-    auto table = glob_table[table_no];
-    auto ptr = table->lookup(&key);
-
-    entry *e = container_of(entry,key,ptr);
-    if(e->ti != TYPE_INFO::ZSET)
-    {
-        dispatch_respond(cd, NOT_A_ZSET);
-        return;
-    }
-    e->renew_expiration();
-    
-    auto found = e->zv.zlookup(name);
-    if(!found)
-    dispatch_respond(cd, ZLOOKUP_NIL);
-    else
-    {
-        std::string resp = found->name + " " + std::to_string(found->score);
-        dispatch_respond(cd, resp);
-    }
-}
-
-inline void respond_zset_zrem(client_data *const cd, int table_no, std::string const &key, std::string const &name)
-{
-    auto table = glob_table[table_no];
-    auto ptr = table->lookup(&key);
-
-    entry *e = container_of(entry,key,ptr);
-    if(e->ti != TYPE_INFO::ZSET)
-    {
-        dispatch_respond(cd, NOT_A_ZSET);
-        return;
-    }
-    e->renew_expiration();
-
-    auto &zset = e->zv;
-    auto exist = zset.zlookup(name);
-    if(!exist)
-    {
-        dispatch_respond(cd, ZLOOKUP_NIL);
-        return;
-    }
-    auto removed = zset.zdel(exist);
-    if(!removed)
-    dispatch_respond(cd, ERR_MISC);
-    else
-    {
-        dispatch_respond(cd, ZREM);
-        delete removed;
-    }
-}
-
-inline void respond_zset_zquery
-(
-    client_data *const cd, 
-    int table_no,
-    std::string const &key, 
-    std::string const &score, 
-    std::string const &name, 
-    std::string const &offset, 
-    std::string const &limit
-)
-{
-    int off = std::stoi(offset);
-    int lim = std::stoi(limit);
-    double scr = std::stod(score);
-
-    auto table = glob_table[table_no];
-    auto ptr = table->lookup(&key);
-
-    entry *e = container_of(entry,key,ptr);
-    if(e->ti != TYPE_INFO::ZSET)
-    {
-        dispatch_respond(cd, NOT_A_ZSET);
-        return;
-    }
-    e->renew_expiration();
-    
-    auto &zset = e->zv;
-    znode prox{.score=scr, .name=std::move(name)};
-    auto result = zset.zquery(&prox,off,lim);
-
-    if(result.empty())
-    {
-        dispatch_respond(cd, ZQUERY_NONE);
-        return;
-    }
-
-    std::string resp;
-    resp.reserve(1024);
-    for(auto zn: result)
-    {
-        resp += zn->name + " " + std::to_string(zn->score) + ",";
-    }
-    dispatch_respond(cd, resp);
-}
-
-inline void respond_zset_zrank(client_data *const cd, int table_no, std::string const &key, std::string const &name)
-{
-    auto table = glob_table[table_no];
-    auto ptr = table->lookup(&key);
-
-    entry *e = container_of(entry,key,ptr);
-    if(e->ti != TYPE_INFO::ZSET)
-    {
-        dispatch_respond(cd, NOT_A_ZSET);
-        return;
-    }
-    e->renew_expiration();
-
-    auto &zset = e->zv;
-    auto found = zset.zlookup(name);
-    if(!found)
-    {
-        dispatch_respond(cd, ZLOOKUP_NIL);
-        return;
-    }
-
-    int rank = zset.zrank(found);
-    if(rank == -1)
-    dispatch_respond(cd, ERR_MISC);
-    else
-    dispatch_respond(cd, std::to_string(rank));
-}
-
-inline void respond_zset_zselect(client_data *const cd, int table_no, std::string const &key, std::string const &rank)
-{
-    auto table = glob_table[table_no];
-    auto ptr = table->lookup(&key);
-
-    entry *e = container_of(entry,key,ptr);
-    if(e->ti != TYPE_INFO::ZSET)
-    {
-        dispatch_respond(cd, NOT_A_ZSET);
-        return;
-    }
-    e->renew_expiration();
-
-    auto &zset = e->zv;
-    int rnk = std::stoi(rank);
-    auto found = zset.zselect(rnk);
-
-    if(!found)
-    {
-        dispatch_respond(cd, ZSELECT_OOB);
-        return;
-    }
-    else
-    {
-        std::string resp = found->name + " " + std::to_string(found->score);
-        dispatch_respond(cd, resp);
-    }
-}
-
-inline void respond_connection_expired(client_data *const cd)
-{
-    dispatch_respond(cd, CONN_EXPIRED);
-    cd->nprocessed++;
-}
-
-void process_remaining_reqs(client_data *const cd)
-{
-    unsigned nreqs = *reinterpret_cast<unsigned*>(&cd->inbuf[0]);
+    unsigned nreqs = *reinterpret_cast<unsigned*>(&c->inbuf[0]);
     std::vector<std::string> reqs(nreqs, std::string());
-
+ 
     int j = HEADER_SIZ;
     for(int i = 0; i < nreqs; ++i)
     {
         if(j >= K_MAX_MSG+HEADER_SIZ) break;
-        int strlen = *reinterpret_cast<int*>(&cd->inbuf[j]);
+        int strlen = *reinterpret_cast<int*>(&c->inbuf[j]);
         j += 4;
         if(j >= K_MAX_MSG+HEADER_SIZ) break;
 
-        reqs[i].assign(cd->inbuf.begin()+j, cd->inbuf.begin()+j+strlen);
+        reqs[i].assign(c->inbuf.begin()+j, c->inbuf.begin()+j+strlen);
         j+=strlen;
     }
     
-    std::vector<std::string> v;
-    v.reserve(7);
+    std::array<std::string, 7> args;
+    std::string arg;
     for(auto const &req: reqs)
     {
         std::stringstream ss(req);
 
-        int argc = -1;
-        std::string stmp;
-        while((argc < 7) && (ss >> stmp))
-        {
-            v.push_back({});
-            stmp.swap(v.back());
-            ++argc;
-        }
+        int argc = 0;
+        while((argc < 7) && (ss >> arg))
+        arg.swap(args[argc++]);
 
-        auto comm = get_command(std::stoul(v[0]));
-        int table_no = std::stoi(v[1]);
-
-        if(!is_table_exist(table_no)) [[unlikely]]
-        {
-            dispatch_respond(cd, TABLE_NOT_EXIST);
-            goto DONE;
-        }
-
-        switch(comm)
-        {
-            case COMMAND::CREATE:
-            if(argc < 1) goto ARG_COUNT_ERR; break;
-
-            case COMMAND::READ:
-            case COMMAND::DELETE: 
-            case COMMAND::TO_ZSET:
-            if(argc < 2) goto ARG_COUNT_ERR; break;
-
-            case COMMAND::UPSERT:
-            case COMMAND::ZLOOKUP:
-            case COMMAND::ZREM:
-            case COMMAND::ZRANK:
-            case COMMAND::ZSELECT: 
-            if(argc < 3) goto ARG_COUNT_ERR; break;
-
-            case COMMAND::ZADD:
-            if(argc < 4) goto ARG_COUNT_ERR; break;
-
-            case COMMAND::ZQUERY:
-            if(argc < 6) goto ARG_COUNT_ERR; break;
-    
-            default: dispatch_respond(cd, REQ_UNKNOWN); goto DONE; break;
-        }
-
-        switch(comm)
-        {
-            case COMMAND::CREATE: respond_create_table(cd, table_no); break;
-            case COMMAND::READ: respond_read(cd, table_no, v[2]); break;
-            case COMMAND::UPSERT: respond_upsert(cd, table_no, v[2], v[3]); break;
-            case COMMAND::DELETE: respond_delete(cd, table_no, v[2]); break;
-            
-            case COMMAND::TO_ZSET: respond_to_zset(cd, table_no, v[2]); break;
-            case COMMAND::ZADD: respond_zset_zadd(cd, table_no, v[2], v[3], v[4]); break;
-            case COMMAND::ZLOOKUP: respond_zset_zlookup(cd, table_no, v[2], v[3]); break;
-            case COMMAND::ZREM: respond_zset_zrem(cd, table_no, v[2], v[3]); break;
-            case COMMAND::ZQUERY: respond_zset_zquery(cd, table_no, v[2], v[3], v[4], v[5], v[6]); break;
-            case COMMAND::ZRANK: respond_zset_zrank(cd, table_no, v[2], v[3]); break;
-            case COMMAND::ZSELECT: respond_zset_zselect(cd, table_no, v[2], v[3]); break;
-
-            default: std::unreachable(); break;
-        }
-
-        if(false)
-        {
-            ARG_COUNT_ERR:
-            dispatch_respond(cd, ARG_COUNT_ERROR);
-        }
-
-        DONE:
-        cd->nprocessed += 1;
-        v.clear();
+        auto command = get_command(std::stoul(args[0]));
+        c->dispatch_response(command, {args.begin()+1, args.begin() + argc});
     }
 
-    cd->want_write = true;
+    c->want_write = true;
 }
 
 void handle_SIGINT(int signal)
@@ -646,22 +85,26 @@ void handle_SIGINT(int signal)
     std::cout << "\nReceived SIGINT. Exiting with return value: " << signal << "\n";
     []()
     {
-        for(int i = 0; i < 16; ++i) delete glob_table[i];
+        for(int i = 0; i < 16; ++i) 
+        {
+            auto table = glob_table.lookup(i);
+            delete *table;
+        }
         return 0;
     }();
     std::exit(signal);
 }
 
 #define MAX_EVENTS 256
+#define CONN_TIMEOUT 3000ms
 int main()
 {
     std::signal(SIGINT, handle_SIGINT);
     []()
     {
-        for(int i = 0; i < 16; ++i) glob_table.insert({i, new hopscotch_map<std::string>});
+        for(int i = 0; i < 16; ++i) glob_table.insert({i, new hopscotch_map<std::string,non_owning>(1)});
         return 0;
     }();
-    entry_table_assoc = new hopscotch_map<entry*,owning,char>(1ull);
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if(fd < 0)
@@ -721,11 +164,11 @@ int main()
             {
                 auto next = tn->next;
                 entry *e = container_of(entry,timer_node,tn);
-                auto table_no = entry_table_assoc->lookup(e);
-                auto table = glob_table[table_no];
+                auto table_no = *entry_table_assoc.lookup(e);
+                auto table = *glob_table.lookup(table_no);
                 table->remove(&e->key);
                 delete e;
-                assert(entry_table_assoc->remove(e));
+                assert(entry_table_assoc.remove(e));
                 tn = next;
             }
         };
@@ -747,12 +190,23 @@ int main()
         if(next_deadline != my_timestamp{} && global_now >= next_deadline) timekeeper.advance();
         while(!entry_expiration_watchdog.empty() && global_now >= entry_expiration_watchdog.next_deadline()) 
         {
-            auto delete_list = entry_expiration_watchdog.advance(true);
+            auto delete_list = entry_expiration_watchdog.advance();
             purge_entries(delete_list);
         }
 
         for(int i = 0; i < neventsready; ++i)
         {
+            auto print_addr = [](struct sockaddr_in const &addr) __attribute__((always_inline))
+            {
+                uint32_t clientip = ntohl(addr.sin_addr.s_addr);
+                uint16_t clientport = ntohs(addr.sin_port);
+                std::stringstream ss;
+                ss << (clientip >> 24 & 255) << "." << (clientip >> 16 & 255)
+                <<"." << (clientip >> 8 & 255) << "." << (clientip & 255) << ":" << clientport;
+
+                return ss.str();
+            };
+
             auto &ev = evs[i];
             int efd = ev.data.fd;
             if(efd == fd && (ev.events & EPOLLIN))
@@ -779,10 +233,10 @@ int main()
                     std::string client_addr_str = print_addr(client_addr);
                     std::cout << "New client: " << client_addr_str << "\n";
                     
-                    auto newcd = new client_data();
-                    newcd->addr = client_addr;
-                    newcd->fd = connfd;
-                    um.insert(&newcd->fd);
+                    auto newclient = new client();
+                    newclient->addr = client_addr;
+                    newclient->fd = connfd;
+                    um.insert(&newclient->fd);
                     
                     struct epoll_event newev;
                     newev.data.fd = connfd;
@@ -801,20 +255,20 @@ int main()
                 auto delete_client = [&um,&epollfd](int clientfd)__attribute__((always_inline))
                 {
                     auto k = um.remove(&clientfd);
-                    delete container_of(client_data,fd,k);
+                    delete container_of(client,fd,k);
                     epoll_ctl(epollfd, EPOLL_CTL_DEL, clientfd, nullptr);
                     close(clientfd);
                 };
                 int clientfd = efd;
-                client_data *cd = container_of(client_data,fd,um.lookup(&clientfd));
+                client *c = container_of(client,fd,um.lookup(&clientfd));
 
-                if(cd->expired < global_now)
+                if(c->expired < global_now)
                 {
-                    respond_connection_expired(cd);
-                    respond_to_client(cd);
+                    c->dispatch_response(COMMAND::CONN_TIMED_OUT);
+                    c->flush();
 
-                    int ret = -1;
-                    while((ret=write_until_eagain(clientfd, cd->outbuf, cd->outoffset, 0)) < cd->outoffset)
+                    int ret = 0;
+                    while((ret=c->write_until_eagain(ret)) < c->outoffset)
                     {
                         if(ret == -1)
                         {
@@ -822,7 +276,7 @@ int main()
                             break;
                         }
                     }
-                    std::string client_addr_str = print_addr(cd->addr);
+                    std::string client_addr_str = print_addr(c->addr);
                     std::cout << "Client " << client_addr_str << " timed out.\n";
                     delete_client(clientfd);
                     continue;
@@ -830,27 +284,27 @@ int main()
 
                 if(ev.events & EPOLLIN)
                 {
-                    int ret = read_until_eagain(clientfd, cd->inbuf, cd->inoffset);
+                    int ret = c->read_until_eagain();
                     
                     if(ret == 0 || ret == -1)
                     {
                         if(ret == -1) std::cout << "Error on read." << "\n";
-                        std::string client_addr_str = print_addr(cd->addr);
+                        std::string client_addr_str = print_addr(c->addr);
                         std::cout << "Client " << client_addr_str << " closed.\n";
 
                         delete_client(clientfd);
                         continue;
                     }
                     
-                    process_remaining_reqs(cd);
+                    process_remaining_reqs(c);
                     processed.push_back(clientfd);
                 }
-                if(ev.events & EPOLLOUT && cd->want_write)
+                if((ev.events & EPOLLOUT) && c->want_write)
                 {
-                    respond_to_client(cd);
+                    c->flush();
 
-                    int ret = -1;
-                    while((ret=write_until_eagain(clientfd, cd->outbuf, cd->outoffset, 0)) < cd->outoffset)
+                    int ret = 0;
+                    while((ret=c->write_until_eagain(ret)) < c->outoffset)
                     {
                         if(ret == -1)
                         {
@@ -862,12 +316,7 @@ int main()
                     std::cout << "Finished responding.\n";
 
                     if(ret != -1) 
-                    {
-                        cd->want_write = false;
-                        cd->outoffset = HEADER_SIZ;
-                        cd->inoffset = 0;
-                        cd->nprocessed = 0;
-                    }
+                    c->reset();
                     processed.push_back(clientfd);
                 }
             }
@@ -880,10 +329,10 @@ int main()
         {
             for(int fd: processed) 
             {
-                auto cd = container_of(client_data,fd,um.lookup(&fd));
-                cd->expired = now + 1500ms;
+                auto c = container_of(client,fd,um.lookup(&fd));
+                c->expired = now + CONN_TIMEOUT;
             }
-            timekeeper.register_epoch(now + 1500ms);
+            timekeeper.register_epoch(now + CONN_TIMEOUT);
             processed.clear();
         }
         }

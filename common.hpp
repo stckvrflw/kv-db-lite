@@ -42,10 +42,9 @@ enum class COMMAND
     ZQUERY,
     ZRANK,
     ZSELECT,
+    CONN_TIMED_OUT,
     UNKNOWN
 };
-
-constexpr std::size_t cache_line_size = std::hardware_constructive_interference_size;
 
 static void die(std::string_view msg)
 {

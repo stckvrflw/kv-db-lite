@@ -148,6 +148,7 @@ class timer
         return get_field(Container,ts,pq.peek(),ts);
     }
 
+    template<class U = T, typename std::enable_if_t<std::is_void_v<U>,int> = 0>
     void advance() noexcept(noexcept(pq.pop()))
     {
         auto tmp = pq.peek(); pq.pop();
@@ -157,7 +158,8 @@ class timer
         delete container_of(Container,ts,tmp);
     }
 
-    timer_node_t *advance(bool t) noexcept(noexcept(pq.pop()))
+    template<class U = T, typename std::enable_if_t<!std::is_void_v<U>,int> = 0>
+    timer_node_t *advance() noexcept(noexcept(pq.pop()))
     {
         auto tmp = pq.peek(); pq.pop();
         auto deleted = hm.remove(tmp);
