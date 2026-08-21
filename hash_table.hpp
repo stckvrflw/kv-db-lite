@@ -35,6 +35,8 @@ constexpr const std::array<std::size_t, 26> prime_growth_factor
     1610612741
 };
 
+struct V_placeholder {};
+
 template<class K>
 struct bucket0
 {
@@ -86,6 +88,32 @@ struct bucket1
 };
 
 template<class K>
+struct bucket1<K, V_placeholder>
+{
+    static constexpr V_placeholder value{};
+    K key;
+    unsigned long long hashval;
+    unsigned hop_info = 0;
+    char home = -1;
+
+    bucket1() = default;
+
+    template<class V = V_placeholder>
+    bucket1(K &&key, V &&value, unsigned long long hashval, char home)
+    noexcept(std::is_nothrow_move_constructible_v<K>):
+    key(std::move(key)), hashval(hashval), home(home) {}
+
+    inline void swap(bucket1 &other) noexcept(std::is_nothrow_swappable_v<K>)
+    {
+        using std::swap;
+        swap(key, other.key);
+        swap(hashval, other.hashval);
+        swap(home, other.home);
+        // bucket does not own hop_info
+    }
+};
+
+template<class K>
 inline void swap(bucket0<K> &a, bucket0<K> &b) noexcept
 {
     a.swap(b);
@@ -97,8 +125,6 @@ inline void swap(bucket1<K,V> &a, bucket1<K,V> &b) noexcept(noexcept(a.swap(b)))
     a.swap(b);
 }
 
-struct V_placeholder {};
-
 template<class K, class V>
 struct owning 
 {
@@ -108,6 +134,17 @@ struct owning
     using Ret       = std::optional<V>;
     using RetInsert = bool;
     using ArgInsert = std::pair<K,V>;
+};
+
+template<class K>
+struct owning<K, V_placeholder>
+{
+    static constexpr bool value = 1;
+    using bucket    = bucket1<K,V_placeholder>;
+    using Arg       = K const &;
+    using Ret       = std::optional<V_placeholder>;
+    using RetInsert = bool;
+    using ArgInsert = std::pair<K,V_placeholder>;
 };
 
 template<class K, class V = V_placeholder>
@@ -342,6 +379,14 @@ class hopscotch_map: policy<K,V>
         return insert__(std::move(arg), hashval);
     }
 
+    template<class U = V, std::enable_if_t<is_owning && std::is_same_v<U, V_placeholder>, int> = 0>
+    RetInsert insert(Arg arg) noexcept(noexcept(insert__(std::declval<std::pair<Arg,V_placeholder>>(), std::declval<unsigned long long>())))
+    {
+        unsigned long long hashval = hash_f{}(arg);
+
+        return insert__({arg, U{}}, hashval);
+    }
+
     RetInsert insert(K *arg) 
     noexcept(noexcept(insert__(std::pair{std::declval<K*>(),std::declval<V>()},std::declval<unsigned long long>())))
     {
@@ -414,6 +459,14 @@ class hopscotch_map: policy<K,V>
         }
 
         return resolve_return{}(false, static_cast<K*>(nullptr));
+    }
+
+    // template<class U = V, std::enable_if_t<is_owning && std::is_same_v<U, V_placeholder>, int> = 0>
+    template<class U = V>
+    requires(is_owning && std::is_same_v<U, V_placeholder>)
+    bool contains(Arg key) const noexcept
+    {
+        return lookup(key) != std::nullopt;
     }
 
     std::size_t capacity() const noexcept
