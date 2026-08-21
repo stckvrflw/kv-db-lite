@@ -15,27 +15,29 @@ struct znode
 
 struct zcomp
 {
-    inline constexpr int operator()(znode *z0, znode *z1) 
+    inline constexpr RBCOMP operator()(znode const*const z0, znode const*const z1) 
     const noexcept(noexcept(z0->name.compare(z1->name)))
     {
-        if(z0 == z1) return 0;
+        using enum RBCOMP;
+
+        if(z0 == z1) return EQUAL;
         if(z0->score != z1->score)
         {
-            if(z0->score < z1->score) return -1;
-            else return 1;
+            if(z0->score < z1->score) return LESS;
+            else return GREATER;
         }
         
         int res = z0->name.compare(z1->name);
-        if(res < 0) return -1;
-        else if(res > 0) return 1;
+        if(res < 0) return LESS;
+        else if(res > 0) return GREATER;
 
-        return 0;
+        return EQUAL;
     }
 
-    inline constexpr int operator()(rbnode *rz0, rbnode *rz1) 
+    inline constexpr RBCOMP operator()(rbnode const*const rz0, rbnode const*const rz1) 
     const noexcept(noexcept(this->operator()(std::declval<znode*>(),std::declval<znode*>())))
     {
-        if(rz0 == rz1) return 0;
+        if(rz0 == rz1) return RBCOMP::EQUAL;
         znode *z0 = container_of(znode,rbn,rz0);
         znode *z1 = container_of(znode,rbn,rz1);
         return this->operator()(z0,z1);
@@ -143,12 +145,13 @@ class zset
 
         while(curr)
         {
-            int comp = tree.comp(curr,&zprox->rbn);
-            switch(comp)
+            using enum RBCOMP;
+
+            switch(tree.comp(curr,&zprox->rbn))
             {
-                case -1: curr = curr->r; break;
-                case 0: found = curr; goto DONE; break;
-                case 1:
+                case LESS: curr = curr->r; break;
+                case EQUAL: found = curr; goto DONE; break;
+                case GREATER:
                 {
                     found = curr;
                     curr = curr->l;
