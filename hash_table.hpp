@@ -3,9 +3,9 @@
 #include <vector>
 #include <cassert>
 #include <utility>
-#include <functional>
 
-constinit std::array<std::size_t, 26> prime_growth_factor
+// src: https://planetmath.org/goodhashtableprimes
+constexpr const std::array<std::size_t, 26> prime_growth_factor
 {
     53,
     97,
@@ -71,8 +71,7 @@ struct bucket1
     bucket1() = default;
 
     bucket1(K &&key, V &&value, unsigned long long hashval, char home)
-    noexcept(std::is_nothrow_move_assignable_v<K> && std::is_nothrow_move_assignable_v<V> &&
-    std::is_nothrow_move_constructible_v<K> && std::is_nothrow_move_constructible_v<V>):
+    noexcept(std::is_nothrow_move_constructible_v<K> && std::is_nothrow_move_constructible_v<V>):
     key(std::move(key)), value(std::move(value)), hashval(hashval), home(home) {}
 
     inline void swap(bucket1 &other) noexcept(std::is_nothrow_swappable_v<K> && std::is_nothrow_swappable_v<V>)
@@ -112,6 +111,7 @@ struct owning
 };
 
 template<class K, class V = V_placeholder>
+requires (std::is_same_v<V, V_placeholder>)
 struct non_owning 
 {
     static constexpr bool value = 0;
@@ -140,13 +140,13 @@ requires
 )
 class hopscotch_map: policy<K,V>
 {
-    using rules     = policy<K,V>;
-    using bucket    = rules::bucket;
-    using Arg       = rules::Arg;
-    using Ret       = rules::Ret;
-    using RetInsert = rules::RetInsert;
-    using ArgInsert = rules::ArgInsert;
-    static constexpr bool is_owning = rules::value;
+    using traits    = policy<K,V>;
+    using bucket    = traits::bucket;
+    using Arg       = traits::Arg;
+    using Ret       = traits::Ret;
+    using RetInsert = traits::RetInsert;
+    using ArgInsert = traits::ArgInsert;
+    static constexpr bool is_owning = traits::value;
 
     template<class U, class v>
     friend class zset;
@@ -371,7 +371,7 @@ class hopscotch_map: policy<K,V>
                     Ret value;
                     if constexpr(is_owning) value = v__[curr].value;
 
-                    return resolve_return{}(std::move(value), v__[curr].key);
+                    return resolve_return{}(value, v__[curr].key);
                 }
             }
 
