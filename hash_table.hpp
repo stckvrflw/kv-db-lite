@@ -450,6 +450,44 @@ class hopscotch_map: policy<K,V>
                     local_hop_info &= ~(1 << offset);
 
                     v__[curr].home = -1;
+
+                    auto unroll_factor = [](int n) consteval
+                    {
+                        switch(n)
+                        {
+                            case 32: return 4; break;
+                            case 16: return 2; break;
+                            case 8:
+                            case 4:
+                            case 2:
+                            default: return 1; break;
+                        }
+                        
+                        std::unreachable();
+                    };
+                    
+                    // unbounded delete backward propagation
+                    REPEAT:
+                    #pragma unroll unroll_factor(H)
+                    for(int j = 1; j < H; ++j)
+                    {
+                        std::size_t n = (curr+j) % v__.size();
+                        std::size_t n_home = std::min(n-v__[n].home, v__.size()+n-v__[n].home);
+                        if(v__[n].home != -1 && (curr >= n_home && curr < n_home + H))
+                        {
+                            assert(hash_correction(v__[n].hashval) == n_home);
+                            
+                            auto &local_hop_info = v__[n_home].hop_info;
+                            local_hop_info &= ~(1 << v__[n].home);
+                            local_hop_info |= (1 << (curr-n_home));
+                            v__[n].home = curr-n_home;
+                            
+                            ::swap(v__[n], v__[curr]);
+                            
+                            curr = n;
+                            goto REPEAT;
+                        }
+                    }
                     
                     --size__;
                     return resolve_return{}(true, v__[curr].key);
