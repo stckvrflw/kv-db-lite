@@ -387,6 +387,7 @@ class hopscotch_map: policy<K,V>
         return insert__({arg, U{}}, hashval);
     }
 
+    template<bool non_owning = !is_owning, std::enable_if_t<non_owning, int> = 0>
     RetInsert insert(K *arg) 
     noexcept(noexcept(insert__(std::pair{std::declval<K*>(),std::declval<V>()},std::declval<unsigned long long>())))
     {
