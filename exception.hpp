@@ -28,6 +28,9 @@ SOFTWARE.
 #include <exception>
 #include <string>
 
+namespace kvdblite
+{
+
 struct read_exception: std::exception
 {
     explicit read_exception(char const *msg){msg_+=msg;}
@@ -83,3 +86,5 @@ struct hash_table_full_exception: std::exception
     protected:
     std::string msg_ = "Hash table Exception: ";
 };
+
+}

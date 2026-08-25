@@ -29,6 +29,9 @@ SOFTWARE.
 #include <functional>
 #include "common.hpp"
 
+namespace kvdblite
+{
+
 enum class RBCOLOR: char
 {
     RED,
@@ -510,4 +513,6 @@ class rbtree
 inline void swap(rbtree &a, rbtree &b) noexcept
 {
     a.swap(b);
+}
+
 }

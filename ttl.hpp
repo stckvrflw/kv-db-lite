@@ -32,6 +32,9 @@ SOFTWARE.
 #include "priority_queue.hpp"
 #include "hash_table.hpp"
 
+namespace kvdblite
+{
+
 using my_timestamp = decltype(std::chrono::steady_clock::now());
 
 struct my_timestamp_comp
@@ -234,3 +237,5 @@ class timer
         return pq.empty();
     }
 };
+
+}

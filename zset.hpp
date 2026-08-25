@@ -31,6 +31,9 @@ SOFTWARE.
 #include "hash_table.hpp"
 #include "rbtree.hpp"
 
+namespace kvdblite
+{
+
 struct znode
 {
     double score;
@@ -90,7 +93,10 @@ class zset
         for(auto &bucket: map.v__)
         {
             if(bucket.home != -1 && bucket.key)
-            delete container_of(znode,name,bucket.key);
+            {
+                auto ptr = container_of(znode,name,bucket.key);
+                delete ptr;
+            }
         }
         tree.root = nullptr;
     }
@@ -238,4 +244,6 @@ template<class U, class V, class u, class v>
 inline void swap(zset<U,V> &a, zset<u,v> &b) noexcept
 {
     a.swap(b);
+}
+
 }

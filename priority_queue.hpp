@@ -28,6 +28,9 @@ SOFTWARE.
 #include <vector>
 #include <utility>
 
+namespace kvdblite
+{
+
 template<class T>
 requires(requires{std::declval<T>() > std::declval<T>();})
 struct greater
@@ -289,3 +292,5 @@ class priority_queue<T*,comp, propagate_idx, Container>
     priority_queue(priority_queue const &other) = delete;
     priority_queue &operator=(priority_queue const &other) = delete;
 };
+
+}

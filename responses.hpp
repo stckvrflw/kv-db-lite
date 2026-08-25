@@ -30,7 +30,10 @@ SOFTWARE.
 #include "hash_table.hpp"
 #include "Entry.hpp"
 
-extern hopscotch_map<entry*,owning,char> entry_table_assoc;
+extern kvdblite::hopscotch_map<kvdblite::entry*,kvdblite::owning,char> entry_table_assoc;
+
+namespace kvdblite
+{
 
 std::string_view constexpr REQ_UNKNOWN("Request Invalid.");
 std::string_view constexpr TABLE_NOT_EXIST("Table does not exist.");
@@ -378,3 +381,5 @@ class responses
         write(CONN_EXPIRED);
     }
 };
+
+}

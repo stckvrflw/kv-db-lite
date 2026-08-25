@@ -34,8 +34,11 @@ SOFTWARE.
 
 constexpr std::size_t cache_line_size = std::hardware_constructive_interference_size;
 
-extern timer<Entry_ttl_counter> entry_expiration_watchdog;
-extern my_timestamp global_now;
+extern kvdblite::timer<kvdblite::Entry_ttl_counter> entry_expiration_watchdog;
+extern kvdblite::my_timestamp global_now;
+
+namespace kvdblite
+{
 
 template<class K> 
 struct Entry;
@@ -122,3 +125,5 @@ struct alignas(cache_line_size) Entry
         entry_expiration_watchdog.remove(&timer_node);
     }
 };
+
+}

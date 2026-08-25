@@ -42,11 +42,11 @@ extern "C"
 #include <sys/epoll.h>
 }
 
-my_timestamp global_now; 
-timer<Entry_ttl_counter> entry_expiration_watchdog;
+kvdblite::my_timestamp global_now; 
+kvdblite::timer<kvdblite::Entry_ttl_counter> entry_expiration_watchdog;
 
-hopscotch_map<int,owning,hopscotch_map<std::string,non_owning>*,std::hash<int>,16,false> glob_table(16);
-hopscotch_map<entry*,owning,char> entry_table_assoc(256);
+kvdblite::hopscotch_map<int,kvdblite::owning,kvdblite::hopscotch_map<std::string,kvdblite::non_owning>*,std::hash<int>,16,false> glob_table(16);
+kvdblite::hopscotch_map<kvdblite::entry*,kvdblite::owning,char> entry_table_assoc(256);
 
 COMMAND get_command(unsigned data)
 {
@@ -71,7 +71,7 @@ COMMAND get_command(unsigned data)
     std::unreachable();
 }
 
-void process_remaining_reqs(client *const c)
+void process_remaining_reqs(kvdblite::client *const c)
 {
     unsigned nreqs = *reinterpret_cast<unsigned*>(&c->inbuf[0]);
     std::vector<std::string> reqs(nreqs, std::string());
@@ -127,7 +127,7 @@ int main()
     std::signal(SIGINT, handle_SIGINT);
     []()
     {
-        for(int i = 0; i < 16; ++i) glob_table.insert({i, new hopscotch_map<std::string,non_owning>(1)});
+        for(int i = 0; i < 16; ++i) glob_table.insert({i, new kvdblite::hopscotch_map<std::string,kvdblite::non_owning>(1)});
         return 0;
     }();
 
@@ -169,26 +169,26 @@ int main()
         die("epoll_add error. " + std::string(__FILE__) + " line: " + std::to_string(__LINE__));
     }
     
-    timer timekeeper = timer();
-    hopscotch_map<int> um(1);
+    kvdblite::timer timekeeper = kvdblite::timer();
+    kvdblite::hopscotch_map<int> um(1);
     std::vector<int> processed;
     processed.reserve(MAX_EVENTS);
 
     while(true)
     {
-        auto get_duration = [](my_timestamp const &now, my_timestamp const &future) __attribute__((always_inline)) -> int
+        auto get_duration = [](kvdblite::my_timestamp const &now, kvdblite::my_timestamp const &future) __attribute__((always_inline)) -> int
         {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::duration<double,std::milli>(future-now))
             .count();
         };
 
-        auto purge_entries = [](timer_node_t *tn) __attribute__((always_inline))
+        auto purge_entries = [](kvdblite::timer_node_t *tn) __attribute__((always_inline))
         {
             while(tn)
             {
                 auto next = tn->next;
-                entry *e = container_of(entry,timer_node,tn);
+                kvdblite::entry *e = container_of(kvdblite::entry,timer_node,tn);
                 auto table_no = *entry_table_assoc.lookup(e);
                 auto table = *glob_table.lookup(table_no);
                 table->remove(&e->key);
@@ -200,7 +200,7 @@ int main()
 
         global_now = std::chrono::steady_clock::now();
         int epolltimeout = -1;
-        my_timestamp next_deadline {};
+        kvdblite::my_timestamp next_deadline {};
         if(!timekeeper.empty())
         {
             next_deadline = timekeeper.next_deadline();
@@ -212,7 +212,7 @@ int main()
         // Blocking
 
         global_now = std::chrono::steady_clock::now();
-        if(next_deadline != my_timestamp{} && global_now >= next_deadline) timekeeper.advance();
+        if(next_deadline != kvdblite::my_timestamp{} && global_now >= next_deadline) timekeeper.advance();
         while(!entry_expiration_watchdog.empty() && global_now >= entry_expiration_watchdog.next_deadline()) 
         {
             auto delete_list = entry_expiration_watchdog.advance();
@@ -258,7 +258,7 @@ int main()
                     std::string client_addr_str = print_addr(client_addr);
                     std::cout << "New client: " << client_addr_str << "\n";
                     
-                    auto newclient = new client();
+                    auto newclient = new kvdblite::client();
                     newclient->addr = client_addr;
                     newclient->fd = connfd;
                     um.insert(&newclient->fd);
@@ -280,12 +280,12 @@ int main()
                 auto delete_client = [&um,&epollfd](int clientfd)__attribute__((always_inline))
                 {
                     auto k = um.remove(&clientfd);
-                    delete container_of(client,fd,k);
+                    delete container_of(kvdblite::client,fd,k);
                     epoll_ctl(epollfd, EPOLL_CTL_DEL, clientfd, nullptr);
                     close(clientfd);
                 };
                 int clientfd = efd;
-                client *c = container_of(client,fd,um.lookup(&clientfd));
+                kvdblite::client *c = container_of(kvdblite::client,fd,um.lookup(&clientfd));
 
                 if(c->expired < global_now)
                 {
@@ -354,7 +354,7 @@ int main()
         {
             for(int fd: processed) 
             {
-                auto c = container_of(client,fd,um.lookup(&fd));
+                auto c = container_of(kvdblite::client,fd,um.lookup(&fd));
                 c->expired = now + CONN_TIMEOUT;
             }
             timekeeper.register_epoch(now + CONN_TIMEOUT);

@@ -29,6 +29,9 @@ SOFTWARE.
 #include <cassert>
 #include <utility>
 
+namespace kvdblite
+{
+
 // src: https://planetmath.org/goodhashtableprimes
 constexpr const std::array<std::size_t, 26> prime_growth_factor
 {
@@ -247,7 +250,7 @@ class hopscotch_map: policy<K,V>
         bool is_key_equal = hashval != v__[i].hashval ? false : is_key_eq(v__[i].key,key);
         if(v__[i].home == -1)
         {
-            ::swap(v__[i], newbucket);
+            kvdblite::swap(v__[i], newbucket);
             v__[i].hop_info |= 1;
             ++size__;
 
@@ -299,7 +302,7 @@ class hopscotch_map: policy<K,V>
                 local_hop_info &= ~(1u << v__[k].home);
                 local_hop_info |= (1u << (v__[k].home + dist));
                 
-                ::swap(v__[j], v__[k]);
+                kvdblite::swap(v__[j], v__[k]);
                 v__[j].home += dist;
 
                 j = k;
@@ -307,7 +310,7 @@ class hopscotch_map: policy<K,V>
             }
 
             newbucket.home = ji_dist;
-            ::swap(v__[j], newbucket);
+            kvdblite::swap(v__[j], newbucket);
             auto &local_hop_info = v__[i].hop_info;
             assert(((local_hop_info >> v__[j].home) & 1) != 1);
             local_hop_info |= (1 << v__[j].home);
@@ -507,7 +510,7 @@ class hopscotch_map: policy<K,V>
                             local_hop_info |= (1 << (curr-n_home));
                             v__[n].home = curr-n_home;
                             
-                            ::swap(v__[n], v__[curr]);
+                            kvdblite::swap(v__[n], v__[curr]);
                             
                             curr = n;
                             goto REPEAT;
@@ -556,4 +559,6 @@ template<typename K, template<class,class> class policy, class V, class hash_f, 
 inline void swap(hopscotch_map<K,policy,V,hash_f,H,use_prime_growth> &a, hopscotch_map<K,policy,V,hash_f,H,use_prime_growth> &b) noexcept
 {
     a.swap(b);
+}
+
 }

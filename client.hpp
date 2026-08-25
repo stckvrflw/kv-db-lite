@@ -30,7 +30,10 @@ SOFTWARE.
 #include "common.hpp"
 #include "responses.hpp"
 
-extern hopscotch_map<int,owning,hopscotch_map<std::string,non_owning>*,std::hash<int>,16,false> glob_table;
+extern kvdblite::hopscotch_map<int,kvdblite::owning,kvdblite::hopscotch_map<std::string,kvdblite::non_owning>*,std::hash<int>,16,false> glob_table;
+
+namespace kvdblite
+{
 
 struct client
 {
@@ -203,3 +206,5 @@ struct client
         nprocessed += 1;
     }
 };
+
+}
