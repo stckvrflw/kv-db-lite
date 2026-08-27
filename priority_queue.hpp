@@ -45,7 +45,7 @@ class priority_queue_owning
     protected:
     std::vector<T> v;
     
-    std::size_t propagate_up(std::size_t i) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing)
+    virtual std::size_t propagate_up(std::size_t i) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing)
     {
         while(i > 0) 
         {
@@ -59,9 +59,9 @@ class priority_queue_owning
         return i;
     }
 
-    std::size_t propagate_down(std::size_t i, T const &last) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing)
+    virtual std::size_t propagate_down(std::size_t i, T const &last) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing)
     {
-        if(!v.empty())
+        if(!v.empty() && i < v.size())
         {
             v[i] = last;
 
@@ -168,8 +168,11 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
         ((Cont*)((char*)ptr - reinterpret_cast<unsigned long long>(&((Cont*)0)->ts)))->pq_idx = i;
     }
     
-    std::size_t propagate_up(std::size_t i) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing)
+    std::size_t propagate_up(std::size_t i) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing) override
     {
+        if constexpr(propagate_idx)
+        field_assign(v[i], i);
+
         while(i > 0) 
         {
             std::size_t p = (i-1) / 2;
@@ -177,7 +180,7 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
 
             std::swap(v[p],v[i]);
 
-            if constexpr(std::is_pointer_v<T> && propagate_idx && !std::is_same_v<Container,void>)
+            if constexpr(propagate_idx)
             {
             field_assign(v[p], i);
             field_assign(v[i], p);
@@ -189,29 +192,30 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
         return i;
     }
 
-    std::size_t propagate_down(std::size_t i, T const &last) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing)
+    std::size_t propagate_down(std::size_t i, T const &last) noexcept(std::is_nothrow_swappable_v<T> && is_comp_nonthrowing) override
     {
-        if(!v.empty())
+        if(i >= v.size()) return i;
+        
+        v[i] = last;
+        if constexpr(propagate_idx)
+        field_assign(v[i], i);
+
+        while(2*i+1 < v.size())
         {
-            v[i] = last;
+            auto tmp = 2*i + 1;
+            if(2*i+2 < v.size() && !comp{}(v[2*i+2],v[tmp])) tmp = 2*i+2;
+            
+            if(comp{}(v[tmp],v[i])) break;
+            
+            std::swap(v[tmp],v[i]);
 
-            while(2*i+1 < v.size())
+            if constexpr(propagate_idx) 
             {
-                auto tmp = 2*i + 1;
-                if(2*i+2 < v.size() && !comp{}(v[2*i+2],v[tmp])) tmp = 2*i+2;
-                
-                if(comp{}(v[tmp],v[i])) break;
-                
-                std::swap(v[tmp],v[i]);
-
-                if constexpr(std::is_pointer_v<T> && propagate_idx && !std::is_same_v<Container,void>) 
-                {
-                field_assign(v[tmp], i);
-                field_assign(v[i], tmp);
-                }
-
-                i = tmp;
+            field_assign(v[tmp], i);
+            field_assign(v[i], tmp);
             }
+
+            i = tmp;
         }
 
         return i;
@@ -223,17 +227,23 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
     noexcept(noexcept(v.reserve(std::declval<typename std::vector<T>::size_type>()))) 
     {v.reserve(initial_size);}
 
-    std::size_t push(T const &t) noexcept(
+    std::size_t push(T t) noexcept(
         noexcept(v.push_back(t)) &&
         noexcept(propagate_up(std::declval<std::size_t>()))
     )
     {
         v.push_back(t);
 
-        if constexpr(std::is_pointer_v<T> && propagate_idx && !std::is_same_v<Container,void>)
-        field_assign(t, v.size()-1);
-
         return propagate_up(v.size()-1);
+    }
+
+    T pop() noexcept(noexcept(propagate_down(std::declval<std::size_t>(), std::declval<T>())) && noexcept(v.back()))
+    {
+        T ret = v[0];
+        v[0] = v.back();
+        v.pop_back();
+        propagate_down(0, v[0]);
+        return ret;
     }
 
     std::size_t update_at(std::size_t i, T const &newv) noexcept(
