@@ -71,8 +71,8 @@ struct Entry_ttl_counter
     int pq_idx;
     timer_node_t *head; // any nodes still attached here means those nodes are expired, primed for deletion.
 
-    Entry_ttl_counter() noexcept: ts(my_timestamp{}), counter(1), pq_idx(-1), head(nullptr) {}
-    Entry_ttl_counter(my_timestamp ts) noexcept: ts(ts), counter(1), pq_idx(-1), head(nullptr) {}
+    Entry_ttl_counter() noexcept: ts(my_timestamp{}), counter(0), pq_idx(-1), head(nullptr) {}
+    Entry_ttl_counter(my_timestamp ts) noexcept: ts(ts), counter(0), pq_idx(-1), head(nullptr) {}
 
     void push_front(timer_node_t *tn) noexcept
     {
@@ -82,7 +82,8 @@ struct Entry_ttl_counter
         }
         else [[likely]]
         {
-            tn->next = head->next;
+            tn->next = head;
+            tn->next->prev = tn;
             head = tn;
         }
         tn->container = this;
@@ -165,7 +166,6 @@ class timer
         else
         {
             c = container_of(Container,ts,found);
-            ++c->counter;
         }
         c->push_front(tn);
         return c;
@@ -225,6 +225,8 @@ class timer
         if(c->counter <= 0)
         {
             auto deleted = hm.remove(&c->ts);
+            assert(c->pq_idx < pq.size());
+            assert(pq.peek(c->pq_idx) == &c->ts);
             pq.remove_at(c->pq_idx);
             delete c;
         }
