@@ -494,6 +494,7 @@ class hopscotch_map: policy<K,V>
                         std::unreachable();
                     };
                     
+                    auto orig = curr;
                     // unbounded delete backward propagation
                     REPEAT:
                     #pragma unroll unroll_factor(H)
@@ -513,10 +514,13 @@ class hopscotch_map: policy<K,V>
                             kvdblite::swap(v__[n], v__[curr]);
                             
                             curr = n;
+                            if(curr == orig) [[unlikely]]
+                            goto DONE;
                             goto REPEAT;
                         }
                     }
-                    
+
+                    DONE:
                     --size__;
                     return resolve_return{}(true, v__[curr].key);
                 }
