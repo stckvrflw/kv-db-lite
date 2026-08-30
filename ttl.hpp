@@ -127,19 +127,20 @@ class timer
     using Container = std::conditional_t<std::is_void_v<T>, default_my_timestamp_counter, T>;
     priority_queue<my_timestamp*,my_timestamp_comp,Container::propagate_idx,Container> pq;
     hopscotch_map<my_timestamp,non_owning,V_placeholder,my_timestamp_hash> hm;
+    mempool<Container> container_pool;
 
     public:
     timer() noexcept(
         std::is_nothrow_constructible_v<decltype(hm),std::size_t> &&
         std::is_nothrow_constructible_v<decltype(pq)>
-    ): hm(1) {}
+    ): hm(1), container_pool(1024) {}
 
     void register_epoch(my_timestamp const &ts) noexcept(noexcept(pq.push(std::declval<my_timestamp*>())))
     {
         auto found = hm.lookup(&ts);
         if(!found)
         {
-            auto newts = new Container(ts);
+            auto newts = container_pool.construct(ts);
             found = hm.insert(&newts->ts);
             auto inserted_idx = pq.push(&newts->ts);
             if constexpr(Container::propagate_idx)
@@ -157,7 +158,7 @@ class timer
         Container *c = nullptr;
         if(!found)
         {
-            c = new Container(ts);
+            c = container_pool.construct(ts);
             found = hm.insert(&c->ts);
             auto inserted_idx = pq.push(&c->ts);
             if constexpr(Container::propagate_idx)
@@ -183,7 +184,7 @@ class timer
         auto deleted = hm.remove(tmp);
         assert(tmp == deleted);
         assert(pq.size() == hm.size());
-        delete container_of(Container,ts,tmp);
+        container_pool.destroy(container_of(Container,ts,tmp));
     }
 
     template<class U = T, typename std::enable_if_t<!std::is_void_v<U>,int> = 0>
@@ -196,8 +197,7 @@ class timer
         Container *c = container_of(Container,ts,deleted);
         timer_node_t *head = c->head;
         
-        if(c->counter <= 0)
-        delete c;
+        container_pool.destroy(c);
 
         return head;
     }
@@ -228,7 +228,7 @@ class timer
             assert(c->pq_idx < pq.size());
             assert(pq.peek(c->pq_idx) == &c->ts);
             pq.remove_at(c->pq_idx);
-            delete c;
+            container_pool.destroy(c);
         }
     }
 

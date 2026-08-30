@@ -27,7 +27,6 @@ SOFTWARE.
 
 #include <utility>
 #include <functional>
-#include "common.hpp"
 
 namespace kvdblite
 {
@@ -507,6 +506,33 @@ class rbtree
         }
 
         return rank;
+    }
+
+    rbnode *lower_bound(rbnode *prox) const noexcept(is_comp_nonthrowing::value)
+    {
+        rbnode *curr = root;
+        while(curr)
+        {
+            using enum RBCOMP;
+
+            switch(comp(curr, prox))
+            {
+                case LESS: 
+                {
+                    if(!curr->r || comp(curr->r, prox) == GREATER) return curr;
+                    else curr = curr->r; 
+                }break;
+                case EQUAL: return curr; break; // assume no duplicates
+                case GREATER: 
+                {
+                    if(!curr->l || comp(curr->l, prox) == LESS) return curr;
+                    else curr = curr->l;
+                }break;
+                default: std::unreachable();
+            }
+        }
+
+        return nullptr;
     }
 };
 

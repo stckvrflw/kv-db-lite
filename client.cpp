@@ -134,7 +134,9 @@ int main(int argc, char *argv[])
         "3 0 69",
         "3 0 68",
         "2 0 69 225",
-        "1 0 69"
+        "1 0 69",
+        "2 1 random_string random_value",
+        "1 1 random_string"
     };
 
     query_pipelined(fd, prompts);

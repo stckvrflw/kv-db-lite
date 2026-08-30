@@ -29,8 +29,10 @@ SOFTWARE.
 
 #include "hash_table.hpp"
 #include "Entry.hpp"
+#include "mempool.hpp"
 
 extern kvdblite::hopscotch_map<kvdblite::entry*,kvdblite::owning,char> entry_table_assoc;
+extern kvdblite::mempool<kvdblite::entry> entry_pool;
 
 namespace kvdblite
 {
@@ -147,7 +149,7 @@ class responses
         }
         else
         {
-            entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), std::move(*const_cast<std::string*>(&value)));
+            entry *newentry = entry_pool.construct(std::move(const_cast<std::string&>(key)), std::move(const_cast<std::string&>(value)));
             found = table->insert(&newentry->key);
             assert(entry_table_assoc.insert({newentry, table_no}));
         }
@@ -165,7 +167,7 @@ class responses
         {
             write(RECORD_ERASED);
             entry *e = container_of(entry,key,deleted);
-            delete e;
+            entry_pool.destroy(e);
             entry_table_assoc.remove(e);
         }
         else
@@ -177,7 +179,7 @@ class responses
         auto found = table->lookup(&key);
         if(!found)
         {
-            entry *newentry = new entry(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET);
+            entry *newentry = entry_pool.construct(std::move(*const_cast<std::string*>(&key)), TYPE_INFO::ZSET);
             new(&newentry->zv) zset<std::string>();
             found = table->insert(&newentry->key);
             assert(entry_table_assoc.insert({newentry, table_no}));
@@ -215,14 +217,10 @@ class responses
         e->renew_expiration();
 
         double scr = std::stod(score);
-        znode *zn = new znode{.score=scr, .name=std::move(name)};
-        auto inserted = e->zv.zadd(zn);
+        bool inserted = e->zv.zadd(scr, std::move(const_cast<std::string&>(name)));
 
-        if(!inserted)
-        {
-            write(ERR_MISC);
-            delete zn;
-        }
+        if(!inserted) [[unlikely]]
+        write(ERR_MISC);
         else
         write(ZADD);
     }
@@ -272,10 +270,7 @@ class responses
         if(!removed)
         write(ERR_MISC);
         else
-        {
-            write(ZREM);
-            delete removed;
-        }
+        write(ZREM);
     }
 
     inline void respond_zset_zquery

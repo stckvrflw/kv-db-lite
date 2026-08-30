@@ -30,6 +30,7 @@ SOFTWARE.
 #include "common.hpp"
 #include "hash_table.hpp"
 #include "rbtree.hpp"
+#include "mempool.hpp"
 
 namespace kvdblite
 {
@@ -81,41 +82,7 @@ class zset
     private:
     rbtree tree;
     hopscotch_map<HashKey> map;
-
-    public:
-    zset() noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(TreeComp{}), map(1ull) {};
-    zset(TreeComp comp) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(1ull) {};
-    zset(TreeComp comp, std::size_t table_size) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(table_size) {}
-    zset(zset const &other) = delete;
-    zset& operator=(zset const &other) = delete;
-    ~zset()
-    {
-        for(auto &bucket: map.v__)
-        {
-            if(bucket.home != -1 && bucket.key)
-            {
-                auto ptr = container_of(znode,name,bucket.key);
-                delete ptr;
-            }
-        }
-        tree.root = nullptr;
-    }
-
-    template<class OtherHashKey, class OtherTreeComp>
-    inline void swap(zset<OtherHashKey,OtherTreeComp> &other) noexcept
-    {
-        using std::swap;
-        swap(tree, other.tree);
-        swap(map, other.map);
-    }
-
-    znode *zlookup(std::string const &name) const noexcept(noexcept(map.lookup(std::declval<HashKey*>())))
-    {
-        auto found = map.lookup(&name);
-        if(!found) return nullptr;
-
-        return container_of(znode,name,found);
-    }
+    mempool<znode> znode_pool;
 
     znode *zadd(znode *zn) noexcept(
         noexcept(tree.insert(std::declval<rbnode*>())) &&
@@ -141,12 +108,46 @@ class zset
         return zn;
     }
 
+    public:
+    zset() noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(TreeComp{}), map(1ull), znode_pool(1024) {};
+    zset(TreeComp comp) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(1ull), znode_pool(1024) {};
+    zset(TreeComp comp, std::size_t table_size) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(table_size), znode_pool(1024) {}
+    zset(zset const &other) = delete;
+    zset& operator=(zset const &other) = delete;
+    ~zset() = default;
+
+    template<class OtherHashKey, class OtherTreeComp>
+    inline void swap(zset<OtherHashKey,OtherTreeComp> &other) noexcept
+    {
+        using std::swap;
+        swap(tree, other.tree);
+        swap(map, other.map);
+    }
+
+    znode *zlookup(std::string const &name) const noexcept(noexcept(map.lookup(std::declval<HashKey*>())))
+    {
+        auto found = map.lookup(&name);
+        if(!found) return nullptr;
+
+        return container_of(znode,name,found);
+    }
+
+    bool zadd(double score, std::string &&name) noexcept(noexcept(zadd(std::declval<znode*>())))
+    {
+        auto zn = znode_pool.construct(score, std::move(name));
+        if(!zn) return false;
+
+        return zadd(zn) != nullptr;
+    }
+
     znode *zdel(znode *zn) noexcept(noexcept(tree.remove(std::declval<rbnode*>())))
     {
         if(!zn) return nullptr;
 
         znode *removed = container_of(znode,rbn,tree.remove(&zn->rbn));
         assert(removed == container_of(znode,name,map.remove(&zn->name)));
+
+        znode_pool.destroy(removed);
 
         return removed;
     }

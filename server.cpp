@@ -36,6 +36,7 @@ SOFTWARE.
 #include "zset.hpp"
 #include "ttl.hpp"
 #include "Entry.hpp"
+#include "mempool.hpp"
 
 extern "C"
 {
@@ -46,7 +47,8 @@ kvdblite::my_timestamp global_now;
 kvdblite::timer<kvdblite::Entry_ttl_counter> entry_expiration_watchdog;
 
 kvdblite::hopscotch_map<int,kvdblite::owning,kvdblite::hopscotch_map<std::string,kvdblite::non_owning>*,std::hash<int>,16,false> glob_table(16);
-kvdblite::hopscotch_map<kvdblite::entry*,kvdblite::owning,char> entry_table_assoc(256);
+kvdblite::hopscotch_map<kvdblite::entry*,kvdblite::owning,char> entry_table_assoc(1);
+kvdblite::mempool<kvdblite::entry> entry_pool(1024);
 
 COMMAND get_command(unsigned data)
 {
@@ -192,7 +194,7 @@ int main()
                 auto table_no = *entry_table_assoc.lookup(e);
                 auto table = *glob_table.lookup(table_no);
                 table->remove(&e->key);
-                delete e;
+                entry_pool.destroy(e);
                 assert(entry_table_assoc.remove(e));
                 tn = next;
             }
