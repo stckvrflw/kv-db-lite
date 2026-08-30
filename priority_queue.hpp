@@ -240,9 +240,9 @@ class priority_queue_nonowning: public priority_queue_owning<T,comp,is_comp_nont
     T pop() noexcept(noexcept(propagate_down(std::declval<std::size_t>(), std::declval<T>())) && noexcept(v.back()))
     {
         T ret = v[0];
-        v[0] = v.back();
+        T last = v.back();
         v.pop_back();
-        propagate_down(0, v[0]);
+        propagate_down(0, last);
         return ret;
     }
 
