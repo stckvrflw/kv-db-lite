@@ -152,7 +152,7 @@ class mempool
     lane *lane_tail;
     lane dud0;
     lane dud1;
-    rbtree lane_addrs;
+    rbtree<typename lane::rbcomp> lane_addrs;
 
     void try_recycle__() noexcept
     {
@@ -246,7 +246,7 @@ class mempool
     mempool() = delete;
     mempool(mempool const &) = delete;
     mempool &operator=(mempool const &) = delete;
-    mempool(std::size_t capacity) noexcept: capacity(capacity), size__(0), lane_addrs(typename lane::rbcomp{})
+    mempool(std::size_t capacity) noexcept: capacity(capacity), size__(0)
     {
         assert(capacity > 0);
         lane_head = lane_tail = new lane(capacity);

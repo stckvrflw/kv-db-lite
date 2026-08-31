@@ -76,11 +76,8 @@ struct zcomp
 template<class HashKey, class TreeComp = zcomp>
 class zset
 {
-    template<class,class>
-    friend class zset;
-
     private:
-    rbtree tree;
+    rbtree<TreeComp> tree;
     hopscotch_map<HashKey> map;
     mempool<znode> znode_pool;
 
@@ -109,15 +106,13 @@ class zset
     }
 
     public:
-    zset() noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(TreeComp{}), map(1ull), znode_pool(1024) {};
-    zset(TreeComp comp) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(1ull), znode_pool(1024) {};
-    zset(TreeComp comp, std::size_t table_size) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): tree(comp), map(table_size), znode_pool(1024) {}
+    zset() noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): map(1ull), znode_pool(1024) {};
+    zset(std::size_t table_size) noexcept(std::is_nothrow_constructible_v<decltype(map),std::size_t>): map(table_size), znode_pool(1024) {}
     zset(zset const &other) = delete;
     zset& operator=(zset const &other) = delete;
     ~zset() = default;
 
-    template<class OtherHashKey, class OtherTreeComp>
-    inline void swap(zset<OtherHashKey,OtherTreeComp> &other) noexcept
+    inline void swap(zset &other) noexcept
     {
         using std::swap;
         swap(tree, other.tree);
@@ -179,7 +174,7 @@ class zset
         {
             using enum RBCOMP;
 
-            switch(tree.comp(curr,&zprox->rbn))
+            switch(TreeComp{}(curr,&zprox->rbn))
             {
                 case LESS: curr = curr->r; break;
                 case EQUAL: found = curr; goto DONE; break;
@@ -241,8 +236,8 @@ class zset
     {return map.size();}
 };
 
-template<class U, class V, class u, class v>
-inline void swap(zset<U,V> &a, zset<u,v> &b) noexcept
+template<class HashKey, class TreeComp>
+inline void swap(zset<HashKey, TreeComp> &a, zset<HashKey, TreeComp> &b) noexcept
 {
     a.swap(b);
 }

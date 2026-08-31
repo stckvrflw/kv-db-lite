@@ -59,28 +59,23 @@ struct rbnode
 
 enum class RBCOMP
 {
-    LESS = -2,
-    LESS_EQ,
+    LESS = -1,
     EQUAL,
-    GREATER_EQ,
     GREATER
 };
 
 template<class T>
 concept Comparator = std::is_invocable_r_v<RBCOMP, T, rbnode const*const, rbnode const*const>;
 
+template<Comparator Comp>
 class rbtree
 {
-    template<class U, class V>
-    friend class zset;
-
     public:
     rbnode *root;
     private:
     std::size_t size__;
-    std::function<RBCOMP(rbnode const*const,rbnode const*const)> comp;
 
-    using is_comp_nonthrowing = std::is_nothrow_invocable_r<RBCOMP,decltype(comp),rbnode const*const,rbnode const*const>;
+    using is_comp_nonthrowing = std::is_nothrow_invocable_r<RBCOMP,Comp,rbnode const*const,rbnode const*const>;
 
     inline void count_update(rbnode *n) noexcept
     {if(n) n->count = 1 + (n->l?n->l->count:0) + (n->r?n->r->count:0);}
@@ -264,9 +259,7 @@ class rbtree
     }
 
     public:
-    rbtree() = delete;
-    template<Comparator Comp>
-    rbtree(Comp comp) noexcept: root(nullptr), size__(0), comp(comp) {}
+    rbtree() noexcept: root(nullptr), size__(0) {}
     rbtree(rbtree const &other) = delete;
     rbtree& operator=(rbtree const &other) = delete;
 
@@ -275,7 +268,6 @@ class rbtree
         using std::swap;
         swap(root, other.root);
         swap(size__, other.size__);
-        swap(comp, other.comp);
     }
 
     std::size_t size() const noexcept {return size__;}
@@ -287,7 +279,7 @@ class rbtree
         {
             using enum RBCOMP;
 
-            switch(comp(curr, prox))
+            switch(Comp{}(curr, prox))
             {
                 case LESS: curr = curr->r; break;
                 case EQUAL : return curr; break;
@@ -308,7 +300,7 @@ class rbtree
             using enum RBCOMP;
 
             currp = curr;
-            switch(comp(curr, n))
+            switch(Comp{}(curr, n))
             {
                 case LESS: curr = curr->r; break;
                 [[unlikely]] case EQUAL: return nullptr; break;// no duplicates allowed -- handle later
@@ -321,7 +313,7 @@ class rbtree
         n->set_red();
 
         if(!currp) this->root = n;
-        else if(comp(currp,n) == RBCOMP::LESS) currp->r = n;
+        else if(Comp{}(currp,n) == RBCOMP::LESS) currp->r = n;
         else currp->l = n;
         
         restore_rbinvariant_insert(n);
@@ -348,6 +340,7 @@ class rbtree
 
         auto next_inorder = [](rbnode *n) __attribute__((always_inline))
         {
+            n = n->r;
             if(!n) return n;
 
             while(n->l) n = n->l;
@@ -377,7 +370,7 @@ class rbtree
         }
         else
         {
-            tmp = next_inorder(found->r);
+            tmp = next_inorder(found);
             deleted = tmp->r;
             if(deleted)
             deletedp = deleted->p;
@@ -456,7 +449,7 @@ class rbtree
                 if(off > size(s->r))
                 {
                     rbnode *p = s->p;
-                    while(p && comp(p,s) != RBCOMP::GREATER) p = p->p;
+                    while(p && Comp{}(p,s) != RBCOMP::GREATER) p = p->p;
                     if(!p) return nullptr;
                     off -= size(s->r) + 1;
                     s = p;
@@ -474,7 +467,7 @@ class rbtree
                 if(off < -size(s->l))
                 {
                     rbnode *p = s->p;
-                    while(p && comp(p,s) != RBCOMP::LESS) p = p->p;
+                    while(p && Comp{}(p,s) != RBCOMP::LESS) p = p->p;
                     if(!p) return nullptr;
                     off += size(s->l) + 1;
                     s = p;
@@ -501,7 +494,7 @@ class rbtree
         rbnode *p = n->p;
         while(p)
         {
-            if(comp(p,n) == RBCOMP::LESS) rank += (p->l ? p->l->count : 0) + 1;
+            if(Comp{}(p,n) == RBCOMP::LESS) rank += (p->l ? p->l->count : 0) + 1;
             p = p->p;
         }
 
@@ -515,17 +508,17 @@ class rbtree
         {
             using enum RBCOMP;
 
-            switch(comp(curr, prox))
+            switch(Comp{}(curr, prox))
             {
                 case LESS: 
                 {
-                    if(!curr->r || comp(curr->r, prox) == GREATER) return curr;
+                    if(!curr->r || Comp{}(curr->r, prox) == GREATER) return curr;
                     else curr = curr->r; 
                 }break;
                 case EQUAL: return curr; break; // assume no duplicates
                 case GREATER: 
                 {
-                    if(!curr->l || comp(curr->l, prox) == LESS) return curr;
+                    if(!curr->l || Comp{}(curr->l, prox) == LESS) return curr;
                     else curr = curr->l;
                 }break;
                 default: std::unreachable();
@@ -536,7 +529,8 @@ class rbtree
     }
 };
 
-inline void swap(rbtree &a, rbtree &b) noexcept
+template<Comparator Comp>
+inline void swap(rbtree<Comp> &a, rbtree<Comp> &b) noexcept
 {
     a.swap(b);
 }
