@@ -1,21 +1,29 @@
 # kv-db-lite
-#### Key-Value database lite in C++23.
+### Key-Value database lite in C++23.
 
 This personal project aims to imitate a limited amount of functionality of Redis, mostly following the guide [build-your-own] with personal changes (for learning purposes).
 
-##### Changes compared to original guide:
+#### Experience Gained
+
+Aside from some obvious gains (i.e. key-value db design-implementation, algorithms), this project also led into exploration of more advanced techniques of C++:
+- intrusive data structures design
+- proper swap implementation
+- exception propagation with noexcept
+- template metaprogramming 
+
+#### Changes compared to original guide:
 
 - epoll vs poll
 - hopscotch hash table vs linked list hash table
 - red-black tree vs AVL tree
 - and numerous implementation choices
 
-##### Implementation Environment
+#### Implementation Environment
 
 * Gentoo Linux x86-64
 * GCC 15.3.0 p8
 
-##### How to execute
+#### How to execute
 
 * Compile.
     > make all
@@ -24,9 +32,9 @@ This personal project aims to imitate a limited amount of functionality of Redis
 * Run client.
     >./build/client
 
-##### Supported operations
+#### Supported operations
 
-Key-Value: number in () is opcode
+###### Key-Value: number in () is opcode
 * ( 1) read (get)
 > 1 [TABLE_NO] [KEY]
 * ( 2) upsert (put)
@@ -34,7 +42,7 @@ Key-Value: number in () is opcode
 * ( 3) delete
 > 3 [TABLE_NO] [KEY]
 
-Zset:
+###### Zset:
 * ( 4) to_zset (upsert)
 > 4 [TABLE_NO] [KEY]
 * ( 5) Zadd
@@ -62,15 +70,7 @@ In addition, current implementation also features:
 * TTL for client connections and entries.
 * batch requests/responses
 
-##### Experience Gained
-
-Aside from some obvious gains (i.e. key-value db design-implementation, algorithms), this project also led into exploration of more advanced techniques of C++:
-- intrusive data structures design
-- proper swap implementation
-- exception propagation with noexcept
-- template metaprogramming 
-
-##### Outlining some implementation choices
+#### Outlining some implementation choices
 
 - ###### epoll (server.cpp)
 
@@ -89,7 +89,11 @@ Aside from some obvious gains (i.e. key-value db design-implementation, algorith
 
     Priority queue is used for implementing timers. Functionally, there is no difference between original guide and this project. Current implementation provides 2 flavors; owning and non-owning. Owning variant will have (copy) the actual value as its interval value, whereas non-owning variant will have pointers as its internal value. Furthermore, made possible with template metaprogramming, some exotic functionalities such as index propagation to the original struct/class containing the intrusive node is restricted only to non-owning variant. Knowing which index the node currently is in the internal buffer is important because clients and entries can be deleted before their actual expiration time. This is also the reason why current implementation must provide a propagate up and down operation to maintain the invariant of a heap (in the case of timer it is min-heap). Current implementation's no-throw guarantee depends on whether value-type is nonthrowing when swapped and whether user-provided comparator is also nonthrowing.
 
-##### Misc
+- ###### custom memory pool (mempool.hpp)
+
+    This project implemented an implicit-free custom memory pool, which uses a doubly-linked list to track free slots. The need for custom pool is to help reduce latency from calling system's allocator. Current implementation includes capabilities such as extending when full and recycling previous allocated pools. The worst-case complexity of constructing (including extending) the pool is O(n) for initializing the linked list, but insertion and recycling are O(1). In case of deletion, it can be amortized to O(1) if extending is infrequent, else the worst case is O(log(n)) due to the need of finding the address' original pool first before actual eviction. For destructing the pool, the worst-case complexity can be O(n) if the allocated type has a destructor, as opposed to types that has their destructor deleted, such as fundamental types, in which the worst-case complexity becomes O(1). Inside this project, this memory pool is used for allocating Entry types, znodes (Zset), and timer types.
+
+#### Misc
 
 C++ concepts/features used:
 - std::string_view
@@ -104,7 +108,7 @@ C++ concepts/features used:
 - template
 - noexcept
 - type traits
-- constinit
+- constinit (past commit)
 - std::unreachable
 - placement new
 - const_cast
@@ -112,11 +116,12 @@ C++ concepts/features used:
 - decltype
 - adl
 - SFINAE
-- std::function
+- std::function (past commit)
 - lambda expression
 - functor
 - static_assert
 - std::move
+- __builtin_alloca
 
 syscalls invoked:
 - read()
@@ -127,7 +132,7 @@ syscalls invoked:
 - listen()
 - epoll()
 
-##### License
+#### License
 
 MIT
 
