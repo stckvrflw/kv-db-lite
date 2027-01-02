@@ -29,6 +29,8 @@ SOFTWARE.
 #include <utility>
 #include <cassert>
 #include <cstdlib>
+#include <cstring>
+#include <sstream>
 
 #include "common.hpp"
 #include "rbtree.hpp"

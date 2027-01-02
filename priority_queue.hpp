@@ -27,6 +27,7 @@ SOFTWARE.
 
 #include <vector>
 #include <utility>
+#include <limits>
 
 namespace kvdblite
 {

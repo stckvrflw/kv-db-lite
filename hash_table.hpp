@@ -28,12 +28,16 @@ SOFTWARE.
 #include <vector>
 #include <cassert>
 #include <utility>
+#include <optional>
+#include <variant>
+#include <stdexcept>
+#include <array>
 
 namespace kvdblite
 {
 
 // src: https://planetmath.org/goodhashtableprimes
-constexpr const std::array<std::size_t, 26> prime_growth_factor
+inline constexpr const std::array<std::size_t, 26> prime_growth_factor
 {
     53,
     97,
@@ -205,12 +209,15 @@ requires
 )
 class hopscotch_map: policy<K,V>
 {
+    public:
     using traits    = policy<K,V>;
     using bucket    = traits::bucket;
     using Arg       = traits::Arg;
     using Ret       = traits::Ret;
     using RetInsert = traits::RetInsert;
     using ArgInsert = traits::ArgInsert;
+
+    private:
     static constexpr bool is_owning = traits::value;
 
     template<class U, class v>

@@ -29,26 +29,38 @@ SOFTWARE.
 #include <sstream>
 #include <cstring>
 #include <csignal>
+#include <shared_mutex>
+#include <mutex>
 
 #include "common.hpp"
 #include "client.hpp"
 #include "hash_table.hpp"
-#include "zset.hpp"
 #include "ttl.hpp"
 #include "Entry.hpp"
 #include "mempool.hpp"
+#include "threadpool.hpp"
 
 extern "C"
 {
 #include <sys/epoll.h>
 }
 
-kvdblite::my_timestamp global_now; 
+std::int64_t volatile global_now; 
 kvdblite::timer<kvdblite::Entry_ttl_counter> entry_expiration_watchdog;
-
-kvdblite::hopscotch_map<int,kvdblite::owning,kvdblite::hopscotch_map<std::string,kvdblite::non_owning>*,std::hash<int>,16,false> glob_table(16);
+kvdblite::hopscotch_map<int,kvdblite::owning,kvdblite::glob_table_value_type*,std::hash<int>,16,false> glob_table(16);
 kvdblite::hopscotch_map<kvdblite::entry*,kvdblite::owning,char> entry_table_assoc(1);
 kvdblite::mempool<kvdblite::entry> entry_pool(1024);
+
+
+std::mutex entry_expiration_watchdog_mu;
+std::shared_mutex entry_table_assoc_mu;
+std::mutex entry_pool_mu;
+
+#ifndef TASK_QUEUE_NWORKERS 
+#define TASK_QUEUE_NWORKERS 4
+#endif
+static_assert(TASK_QUEUE_NWORKERS > 0 && TASK_QUEUE_NWORKERS <= 15);
+kvdblite::threadpool task_queue(TASK_QUEUE_NWORKERS);
 
 COMMAND get_command(unsigned data)
 {
@@ -129,7 +141,11 @@ int main()
     std::signal(SIGINT, handle_SIGINT);
     []()
     {
-        for(int i = 0; i < 16; ++i) glob_table.insert({i, new kvdblite::hopscotch_map<std::string,kvdblite::non_owning>(1)});
+        for(int i = 0; i < 16; ++i) 
+        {
+            kvdblite::glob_table_value_type *tmp = new kvdblite::glob_table_value_type();
+            glob_table.insert(std::pair{i, tmp});
+        }
         return 0;
     }();
 
@@ -176,50 +192,87 @@ int main()
     std::vector<int> processed;
     processed.reserve(MAX_EVENTS);
 
+    std::vector<std::future<int>> pending_tasks;
+    pending_tasks.reserve(4096);
     while(true)
     {
-        auto get_duration = [](kvdblite::my_timestamp const &now, kvdblite::my_timestamp const &future) __attribute__((always_inline)) -> int
-        {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::duration<double,std::milli>(future-now))
-            .count();
-        };
-
-        auto purge_entries = [](kvdblite::timer_node_t *tn) __attribute__((always_inline))
-        {
-            while(tn)
-            {
-                auto next = tn->next;
-                kvdblite::entry *e = container_of(kvdblite::entry,timer_node,tn);
-                auto table_no = *entry_table_assoc.lookup(e);
-                auto table = *glob_table.lookup(table_no);
-                table->remove(&e->key);
-                entry_pool.destroy(e);
-                assert(entry_table_assoc.remove(e));
-                tn = next;
-            }
-        };
-
-        global_now = std::chrono::steady_clock::now();
+        kvdblite::my_timestamp ts_now = std::chrono::steady_clock::now();
+        // global_now = std::chrono::duration_cast<std::chrono::milliseconds>(ts_now.time_since_epoch()).count();
         int epolltimeout = -1;
         kvdblite::my_timestamp next_deadline {};
         if(!timekeeper.empty())
         {
+            auto get_duration_to = [&ts_now](kvdblite::my_timestamp const &future) __attribute__((always_inline)) -> int
+            {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::duration<double,std::milli>(future-ts_now))
+                .count();
+            };
+
             next_deadline = timekeeper.next_deadline();
-            epolltimeout = std::max(get_duration(global_now, next_deadline), epolltimeout);
+            epolltimeout = std::max(get_duration_to(next_deadline), epolltimeout);
         }
 
         // Blocking
         int neventsready = epoll_wait(epollfd, evs.data(), MAX_EVENTS, epolltimeout);
         // Blocking
 
-        global_now = std::chrono::steady_clock::now();
-        if(next_deadline != kvdblite::my_timestamp{} && global_now >= next_deadline) timekeeper.advance();
-        while(!entry_expiration_watchdog.empty() && global_now >= entry_expiration_watchdog.next_deadline()) 
+        ts_now = std::chrono::steady_clock::now();
+        global_now = std::chrono::duration_cast<std::chrono::milliseconds>(ts_now.time_since_epoch()).count();
+
+        if(next_deadline != kvdblite::my_timestamp{} && ts_now >= next_deadline) timekeeper.advance();
+        while(!entry_expiration_watchdog.empty() && ts_now >= entry_expiration_watchdog.next_deadline()) 
         {
             auto delete_list = entry_expiration_watchdog.advance();
-            purge_entries(delete_list);
+            // pending_tasks.push_back(task_queue.submit(purge_entries, delete_list));
+            auto purge_entries = [delete_list]()
+            {
+                auto tn = delete_list;
+                while(tn)
+                {
+                    auto next = tn->next;
+                    kvdblite::entry *e = container_of(kvdblite::entry,timer_node,tn);
+                    std::optional<char> table_no;
+
+                    {
+                    std::unique_lock<std::shared_mutex> lg(entry_table_assoc_mu);
+                    table_no = *entry_table_assoc.lookup(e);
+                    if(!table_no.has_value())
+                    {
+                        tn = next;
+                        continue;
+                    }
+                    assert(entry_table_assoc.remove(e));
+                    }
+
+                    kvdblite::glob_table_value_type *gv = glob_table.lookup(*table_no).value();
+                    auto &table = gv->table;
+
+                    {
+                    std::unique_lock<std::shared_mutex> lg(gv->table_mu);
+                    table.remove(&e->key);
+                    }
+
+                    {
+                    std::lock_guard<std::mutex> lg(entry_pool_mu);
+                    entry_pool.destroy(e);
+                    }
+
+                    tn = next;
+                }
+
+                return 0;
+            };
+            task_queue.submit(purge_entries);
         }
+
+        auto delete_client = [&um,&epollfd](int clientfd)__attribute__((always_inline))
+        {
+            auto k = um.remove(&clientfd);
+            delete container_of(kvdblite::client,fd,k);
+            epoll_ctl(epollfd, EPOLL_CTL_DEL, clientfd, nullptr);
+            close(clientfd);
+        };
 
         for(int i = 0; i < neventsready; ++i)
         {
@@ -279,17 +332,10 @@ int main()
             }
             else
             {
-                auto delete_client = [&um,&epollfd](int clientfd)__attribute__((always_inline))
-                {
-                    auto k = um.remove(&clientfd);
-                    delete container_of(kvdblite::client,fd,k);
-                    epoll_ctl(epollfd, EPOLL_CTL_DEL, clientfd, nullptr);
-                    close(clientfd);
-                };
                 int clientfd = efd;
                 kvdblite::client *c = container_of(kvdblite::client,fd,um.lookup(&clientfd));
 
-                if(c->expired < global_now)
+                if(c->expired < ts_now)
                 {
                     c->dispatch_response(COMMAND::CONN_TIMED_OUT);
                     c->flush();
@@ -309,45 +355,63 @@ int main()
                     continue;
                 }
 
-                if(ev.events & EPOLLIN)
+                auto serve_client = [&print_addr,c,ev,clientfd]() -> int
                 {
-                    int ret = c->read_until_eagain();
-                    
-                    if(ret == 0 || ret == -1)
+                    if(ev.events & EPOLLIN)
                     {
-                        if(ret == -1) std::cout << "Error on read." << "\n";
-                        std::string client_addr_str = print_addr(c->addr);
-                        std::cout << "Client " << client_addr_str << " closed.\n";
-
-                        delete_client(clientfd);
-                        continue;
-                    }
-                    
-                    process_remaining_reqs(c);
-                    processed.push_back(clientfd);
-                }
-                if((ev.events & EPOLLOUT) && c->want_write)
-                {
-                    c->flush();
-
-                    int ret = 0;
-                    while((ret=c->write_until_eagain(ret)) < c->outoffset)
-                    {
-                        if(ret == -1)
+                        int ret = c->read_until_eagain();
+                        
+                        if(ret == 0 || ret == -1)
                         {
-                            std::cout << "error during write_until_eagain.\n";
-                            delete_client(clientfd);
-                            break;
-                        }
-                    }
-                    std::cout << "Finished responding.\n";
+                            if(ret == -1) std::cout << "Error on read." << "\n";
+                            std::string client_addr_str = print_addr(c->addr);
+                            std::cout << "Client " << client_addr_str << " closed.\n";
 
-                    if(ret != -1) 
-                    c->reset();
-                    processed.push_back(clientfd);
-                }
+                            return -clientfd;
+                        }
+                        
+                        process_remaining_reqs(c);
+                    }
+
+                    if((ev.events & EPOLLOUT) && c->want_write)
+                    {
+                        c->flush();
+
+                        int ret = 0;
+                        while((ret=c->write_until_eagain(ret)) < c->outoffset)
+                        {
+                            if(ret == -1)
+                            {
+                                std::cout << "error during write_until_eagain.\n";
+                                break;
+                            }
+                        }
+                        std::cout << "Finished responding.\n";
+
+                        if(ret != -1) 
+                        c->reset();
+                        else
+                        return -clientfd;
+                    }
+
+                    return clientfd;
+                };
+
+                pending_tasks.push_back(task_queue.submit(serve_client));
             }
         }
+
+        for(auto &task: pending_tasks)
+        {
+            task.wait();
+            int clientfd = task.get();
+
+            if(clientfd < 0)
+            delete_client(-clientfd);
+            else
+            processed.push_back(clientfd);
+        }
+        pending_tasks.clear();
 
         {
         using namespace std::literals::chrono_literals;

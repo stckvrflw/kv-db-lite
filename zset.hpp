@@ -26,6 +26,8 @@ SOFTWARE.
 #pragma once
 
 #include <utility>
+#include <shared_mutex>
+#include <mutex>
 
 #include "common.hpp"
 #include "hash_table.hpp"
@@ -80,6 +82,7 @@ class zset
     rbtree<TreeComp> tree;
     hopscotch_map<HashKey> map;
     mempool<znode> znode_pool;
+    std::shared_mutex zset_mu;
 
     znode *zadd(znode *zn) noexcept(
         noexcept(tree.insert(std::declval<rbnode*>())) &&
@@ -234,6 +237,16 @@ class zset
 
     std::size_t size() const noexcept
     {return map.size();}
+
+    std::shared_lock<std::shared_mutex> acquire_read_lock()
+    {
+        return std::shared_lock<std::shared_mutex>(zset_mu);
+    }
+
+    std::unique_lock<std::shared_mutex> acquire_write_lock()
+    {
+        return std::unique_lock<std::shared_mutex>(zset_mu);
+    }
 };
 
 template<class HashKey, class TreeComp>

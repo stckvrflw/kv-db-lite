@@ -31,6 +31,7 @@ SOFTWARE.
 #include "common.hpp"
 #include "priority_queue.hpp"
 #include "hash_table.hpp"
+#include "mempool.hpp"
 
 namespace kvdblite
 {

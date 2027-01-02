@@ -30,7 +30,7 @@ SOFTWARE.
 #include "common.hpp"
 #include "responses.hpp"
 
-extern kvdblite::hopscotch_map<int,kvdblite::owning,kvdblite::hopscotch_map<std::string,kvdblite::non_owning>*,std::hash<int>,16,false> glob_table;
+extern kvdblite::hopscotch_map<int,kvdblite::owning,kvdblite::glob_table_value_type*,std::hash<int>,16,false> glob_table;
 
 namespace kvdblite
 {
@@ -142,10 +142,10 @@ struct client
     void dispatch_response(COMMAND command, std::span<std::string> args) noexcept
     {
         int table_no = std::stoi(args[0]);
-        auto table = glob_table.lookup(table_no);
+        auto gtv = glob_table.lookup(table_no);
         int argc = args.size();
 
-        if(!table || !(*table)) [[unlikely]]
+        if(!gtv || !(*gtv)) [[unlikely]]
         {
             resp.respond_table_not_exist();
             goto DONE;
@@ -180,18 +180,18 @@ struct client
 
         switch(command)
         {
-            case COMMAND::CREATE    : resp.respond_create_table(*table); break;
-            case COMMAND::READ      : resp.respond_read(*table, args[1]); break;
-            case COMMAND::UPSERT    : resp.respond_upsert(*table, table_no, args[1], args[2]); break;
-            case COMMAND::DELETE    : resp.respond_delete(*table, args[1]); break;
+            case COMMAND::CREATE    : resp.respond_create_table(*gtv); break;
+            case COMMAND::READ      : resp.respond_read(*gtv, args[1]); break;
+            case COMMAND::UPSERT    : resp.respond_upsert(*gtv, table_no, args[1], args[2]); break;
+            case COMMAND::DELETE    : resp.respond_delete(*gtv, args[1]); break;
 
-            case COMMAND::TO_ZSET   : resp.respond_to_zset(*table, table_no, args[1]); break;
-            case COMMAND::ZADD      : resp.respond_zset_zadd(*table, args[1], args[2], args[3]); break;
-            case COMMAND::ZLOOKUP   : resp.respond_zset_zlookup(*table, args[1], args[2]); break;
-            case COMMAND::ZREM      : resp.respond_zset_zrem(*table, args[1], args[2]); break;
-            case COMMAND::ZQUERY    : resp.respond_zset_zquery(*table, args[1], args[2], args[3], args[4], args[5]); break;
-            case COMMAND::ZRANK     : resp.respond_zset_zrank(*table, args[1], args[2]); break;
-            case COMMAND::ZSELECT   : resp.respond_zset_zselect(*table, args[1], args[2]); break;
+            case COMMAND::TO_ZSET   : resp.respond_to_zset(*gtv, table_no, args[1]); break;
+            case COMMAND::ZADD      : resp.respond_zset_zadd(*gtv, args[1], args[2], args[3]); break;
+            case COMMAND::ZLOOKUP   : resp.respond_zset_zlookup(*gtv, args[1], args[2]); break;
+            case COMMAND::ZREM      : resp.respond_zset_zrem(*gtv, args[1], args[2]); break;
+            case COMMAND::ZQUERY    : resp.respond_zset_zquery(*gtv, args[1], args[2], args[3], args[4], args[5]); break;
+            case COMMAND::ZRANK     : resp.respond_zset_zrank(*gtv, args[1], args[2]); break;
+            case COMMAND::ZSELECT   : resp.respond_zset_zselect(*gtv, args[1], args[2]); break;
 
             default: std::unreachable(); break;
         }

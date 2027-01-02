@@ -10,12 +10,14 @@ Aside from some obvious gains (i.e. key-value db design-implementation, algorith
 - proper swap implementation
 - exception propagation with noexcept
 - template metaprogramming 
+- multithreading
 
 #### Changes compared to original guide:
 
 - epoll vs poll
 - hopscotch hash table vs linked list hash table
 - red-black tree vs AVL tree
+- lock-free mpmc queue with hazard pointer reclamation vs mutex queue
 - and numerous implementation choices
 
 #### Implementation Environment
@@ -93,6 +95,10 @@ In addition, current implementation also features:
 
     This project implemented an implicit-free custom memory pool, which uses a doubly-linked list to track free slots. The need for custom pool is to help reduce latency from calling system's allocator. Current implementation includes capabilities such as extending when full and recycling previous allocated pools. The worst-case complexity of constructing (including extending) the pool is O(n) for initializing the linked list, but insertion and recycling are O(1). In case of deletion, it can be amortized to O(1) if extending is infrequent, else the worst case is O(log(n)) due to the need of finding the address' original pool first before actual eviction. For destructing the pool, the worst-case complexity can be O(n) if the allocated type has a destructor, as opposed to types that has their destructor deleted, such as fundamental types, in which the worst-case complexity becomes O(1). Inside this project, this memory pool is used for allocating Entry types, znodes (Zset), and timer types.
 
+- ###### lock-free threadpool
+
+    This project implemented a threadpool which utilizes a lock-free MPMC (multi-producer multi-consumer) queue as its internal task queue. Main server thread submits client-serving jobs or memory-reclamation-jobs to the threadpool, and worker thread inside the pool consumes these jobs from the queue. Even worker threads can submit reclamation jobs to the queue, for instance when it serves a deletion client requests. This threadpool enables true parallelized client-serving (as opposed to concurrent serving, which is not necessarily be multithreaded) and asynchronous memory reclamation. This frees the main server thread to just doing connection management and jobs submission, further reducing latency. To accomodate this multithreading pattern, some objects are guarded with mutexes with just enough fine-grained locking to maximize parallelism and some objects are guarded with a reference counter to ensure safe memory reclamation.
+
 #### Misc
 
 C++ concepts/features used:
@@ -122,6 +128,9 @@ C++ concepts/features used:
 - static_assert
 - std::move
 - __builtin_alloca
+- std::atomic
+- memory ordering
+- mutex
 
 syscalls invoked:
 - read()

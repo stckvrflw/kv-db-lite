@@ -26,7 +26,6 @@ SOFTWARE.
 #pragma once
 
 #include <utility>
-#include <functional>
 
 namespace kvdblite
 {
